@@ -46,14 +46,10 @@ impl HttpsTransport {
             request = if use_query { request.query(body) } else { request.json(body) };
         }
         let response = request.send().await.map_err(network_error)?;
-        let status = response.status();
-        if status.is_success() {
-            Ok(response)
-        } else if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
-            Err(SyncError::Retry(format!("同步服务暂时不可用（HTTP {status}）")))
-        } else {
-            Err(SyncError::Blocked(format!("同步请求被拒绝（HTTP {status}）")))
+        if !response.status().is_success() {
+            return Err(response_error(response.status(), "HTTP"));
         }
+        Ok(response)
     }
 
     /// 边读边限制响应大小，避免错误或异常响应占据过多内存。
@@ -68,9 +64,29 @@ impl HttpsTransport {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| SyncError::Blocked("同步响应格式无效".into()))
+        decode_api_data(&bytes)
     }
+}
+
+/// HTTP 状态与响应业务码共用重试规则，错误消息只记录状态码。
+fn response_error(status: reqwest::StatusCode, source: &str) -> SyncError {
+    if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+        SyncError::Retry(format!("同步服务暂时不可用（{source} {status}）"))
+    } else {
+        SyncError::Blocked(format!("同步请求被拒绝（{source} {status}）"))
+    }
+}
+
+/// 校验外层业务码，再解包数据。HTTP 成功和 SSE 事件均走这里。
+fn decode_api_data<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, SyncError> {
+    let response: ApiResponse<T> = serde_json::from_slice(bytes)
+        .map_err(|_| SyncError::Blocked("同步响应格式无效".into()))?;
+    if response.code != 200 {
+        let status = reqwest::StatusCode::from_u16(response.code)
+            .map_err(|_| SyncError::Blocked("同步响应状态码无效".into()))?;
+        return Err(response_error(status, "业务码"));
+    }
+    response.data.ok_or_else(|| SyncError::Blocked("同步响应缺少业务数据".into()))
 }
 
 /// 只记录错误类型，避免第三方错误体或 URL 被日志输出。
@@ -210,13 +226,13 @@ fn attachment_url(value: &str) -> Result<url::Url, SyncError> {
     Ok(parsed)
 }
 
-/// 只读取通知帧的类型和完整边界。支持分块、注释心跳、LF、CRLF 和 CR。
+/// 按 SSE 帧读取有界业务数据。支持分块、注释心跳、LF、CRLF 和 CR。
 #[derive(Default)]
 struct SseFrame {
     line: Vec<u8>,
     skip_lf: bool,
     change: bool,
-    has_data: bool,
+    data: Vec<u8>,
 }
 
 impl SseFrame {
@@ -227,17 +243,26 @@ impl SseFrame {
                 b'\n' if skip_lf => {}
                 b'\n' | b'\r' => {
                     if self.line.is_empty() {
-                        if self.change && self.has_data {
+                        if self.change && !self.data.is_empty() {
+                            let event: ChangeNotification = decode_api_data(&self.data)?;
+                            if event.latest_seq <= 0 {
+                                return Err(SyncError::Blocked("无效的同步通知序号".into()));
+                            }
                             notify(StreamEvent::Changed);
                         }
                         self.change = false;
-                        self.has_data = false;
+                        self.data.clear();
                     } else {
                         let line = self.line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&self.line);
                         if let Some(value) = line.strip_prefix(b"event:") {
                             self.change = value.strip_prefix(b" ").unwrap_or(value) == b"changed";
-                        } else if line == b"data" || line.starts_with(b"data:") {
-                            self.has_data = true;
+                        } else if let Some(value) = line.strip_prefix(b"data:") {
+                            let value = value.strip_prefix(b" ").unwrap_or(value);
+                            if self.data.len() + value.len() + 1 > MAX_SSE_LINE {
+                                return Err(SyncError::Blocked("SSE 通知数据过长".into()));
+                            }
+                            self.data.extend_from_slice(value);
+                            self.data.push(b'\n');
                         }
                     }
                     self.line.clear();
@@ -256,6 +281,21 @@ impl SseFrame {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// HTTP 成功需要业务码成功及合法数据。错误体原文不进入日志。
+    #[test]
+    fn api_response_requires_success_code_and_data() {
+        let result = decode_api_data::<u64>(br#"{"code":200,"message":"success","data":42,"timestamp":1}"#);
+        assert_eq!(result.unwrap(), 42);
+        let result = decode_api_data::<u64>(br#"{"code":503,"message":"private","data":null,"timestamp":1}"#);
+        assert!(matches!(result, Err(SyncError::Retry(message)) if !message.contains("private")));
+        for invalid in [
+            br#"{"code":200,"message":"success","data":null,"timestamp":1}"#.as_slice(),
+            br#"{"latest_seq":42}"#,
+        ] {
+            assert!(matches!(decode_api_data::<u64>(invalid), Err(SyncError::Blocked(_))));
+        }
+    }
 
     /// 权限拒绝降低重试频率，未知的 403 仍允许重新申请签名。
     #[test]
@@ -285,7 +325,7 @@ mod tests {
         for bytes in [
             b"\xef\xbb\xbfeve".as_slice(),
             b"nt: changed\r",
-            b"\ndata: {\"latest\":102}\r",
+            b"\ndata: {\"code\":200,\"message\":\"success\",\r\ndata: \"data\":{\"latest_seq\":102},\"timestamp\":1}\r",
             b"\n",
         ] {
             frame.read(bytes, &notify).unwrap();
@@ -293,7 +333,10 @@ mod tests {
         assert_eq!(count.get(), 0);
         frame.read(b"\r\n: heartbeat\r\n\r\nevent: ignored\ndata: 42\n\n", &notify).unwrap();
         assert_eq!(count.get(), 1);
-        frame.read(b"event: changed\rdata: 103\r\r", &notify).unwrap();
+        frame.read(b"event: changed\rdata: {\"code\":200,\"message\":\"success\",\"data\":{\"latest_seq\":103},\"timestamp\":1}\r\r", &notify).unwrap();
+        assert_eq!(count.get(), 2);
+        assert!(matches!(frame.read(b"event: changed\ndata: {\"latest_seq\":104}\n\n", &notify),
+            Err(SyncError::Blocked(_))));
         assert_eq!(count.get(), 2);
     }
 

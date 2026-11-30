@@ -10,6 +10,21 @@ pub const TEXT_LIMIT: usize = (DEFAULT_RECORD_BYTES + 28).div_ceil(3) * 4;
 /// 上传批次的总密文字节预算，HTTP 层另有完整响应体限制。
 pub const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
+/// 服务端 HTTP JSON 响应及 SSE 业务事件使用相同的外层结构。
+#[derive(Deserialize)]
+pub struct ApiResponse<T> {
+    pub code: u16,
+    pub message: String,
+    pub data: Option<T>,
+    pub timestamp: i64,
+}
+
+/// SSE 变更通知。序号用于识别通知，补拉仍从本机已提交的游标开始。
+#[derive(Deserialize)]
+pub struct ChangeNotification {
+    pub latest_seq: i64,
+}
+
 /// 部署公布的同步限制和附件能力。
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct SyncLimits {

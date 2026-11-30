@@ -27,7 +27,7 @@ macOS 和 Windows 使用相同的 Cargo 命令。
 ### 启动自建版并联调云同步
 
 1. 启动本机 MySQL 8。如果使用现有的 Docker 容器，运行 `docker start mysql84`。第一次使用开发库时，选中专用的 `clip_pal_sync` 库，执行服务端的 `sql/init.sql`。
-2. 用 IDEA 打开同级的 `clip-pal-sync` 工程，选择 JDK 21，运行 `ClipPal Sync Local`。它读取服务端的 `config/application-local.yml`。访问 `http://127.0.0.1:8080/actuator/health`，确认返回 `UP`。
+2. 用 IDEA 打开同级的 `clip-pal-sync` 工程，选择 JDK 21，运行 `ClipPalSyncApplication` 的 `main` 方法。默认启用 `dev`，从服务端工程根目录的 `.env` 读取本机凭证。访问 `http://127.0.0.1:8080/actuator/health`，确认返回 `UP`。
 3. 首次配置时，在客户端的 `src-tauri/config.json` 中将 `cloud_sync.enabled` 设为 `true`，将 `cloud_sync.domain` 设为 `http://127.0.0.1:8080`。客户端部署令牌与服务端保持一致，客户端密钥解混淆后应与服务端 `clip-pal.sync.content-key` 一致。保留已有的 `app_secret`。 [配置字段与 IDEA 启动参数](docs/local-sync-development.md)
 4. 如果有旧的开发进程，先按 `Ctrl+C` 停止，并从托盘退出旧 ClipPal。在 VS Code 终端运行 `cargo dev-sync`。
 

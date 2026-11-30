@@ -101,7 +101,9 @@
 | `GET sync/limits` | 返回大小限制、条数配额和 OSS 附件开关。 |
 | `POST sync/operations` | JSON 请求携带按本地顺序排列的 `operations`。响应包含 `acknowledgements`，每项确认带 `operation_id`、`sync_seq`。 |
 | `GET sync/changes` | 查询参数为 `after`、`limit`。响应包含升序 `changes` 及 `has_more`。 |
-| `GET sync/events` | 连接返回 `text/event-stream`，变更通知用带 `data:` 的 `event: changed`。建议服务端每 15 秒发送注释心跳，客户端 45 秒没有收到数据时重连。 |
+| `GET sync/events` | 连接返回 `text/event-stream`，`event: changed` 的 `data:` 行包含 `ApiResponse`，其中 `data.latest_seq` 是通知序号。服务端每 15 秒发送注释心跳，客户端 45 秒没有收到数据时重连。 |
+
+HTTP 业务接口使用统一的 `ApiResponse` 外层，字段为 `code`、`message`、`data`、`timestamp`。客户端校验 HTTP 状态和业务码，再从 `data` 读取响应。校验失败和系统异常继续返回对应的 HTTP 状态，错误响应的 `data` 为 `null`。
 
 上传和补拉各自分批，首版采用独立请求。每批最多 100 条，单条文本原文最多 5 MiB，上传批次最多携带 8 MiB 密文和 8 MiB 附件。超出同步上限的文本仍可在本机保存。补拉也建议按同样的条数和密文大小预算分页。客户端在每页的本地事务提交后推进游标，远端回放更新本机搜索和列表。设置中会显示同步、等待重试和异常状态。手动删除在本机事务提交后即完成登记，离线或关闭同步时，等恢复连接且同步开启后再发送。
 

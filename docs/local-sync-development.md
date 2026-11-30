@@ -14,15 +14,9 @@ Tauri 自建版调试客户端 → http://127.0.0.1:8080 → Spring Boot 内嵌 
 
 ## 1. 在 IDEA 启动服务端
 
-打开同级 `clip-pal-sync` 工程，JDK 21，选择已配置的 `ClipPalSyncApplication` 或 `ClipPal Sync Local`。
+打开同级 `clip-pal-sync` 工程，使用 JDK 21，直接运行 `ClipPalSyncApplication` 的 `main` 方法，工作目录设为服务端工程根目录。也可以在该目录运行 `./mvnw spring-boot:run`，Windows 使用 `mvnw.cmd spring-boot:run`。
 
-本机启动参数为：
-
-```text
---spring.profiles.active=local --spring.config.additional-location=file:$PROJECT_DIR$/config/
-```
-
-IDEA 将 `$PROJECT_DIR$` 展开为服务端工程目录。服务端通过被 Git 忽略的 `config/application-local.yml` 加载固定部署令牌和内容密钥。MySQL `mysql84` 容器需要处于运行状态。本机日常联调固定使用 `clip_pal_sync`，首次初始化或重置时在该库执行 `sql/init.sql`。
+开发环境默认启用 `dev`。部署令牌和内容密钥可由进程环境变量或服务端根目录下被 Git 忽略的 `.env` 提供。首次配置可参考 `.env.example`。MySQL `mysql84` 容器需要处于运行状态。本机日常联调固定使用 `clip_pal_sync`，首次初始化或重置时在该库执行 `sql/init.sql`。
 
 服务应在 `http://127.0.0.1:8080/actuator/health` 返回 `UP`。本机 Tomcat 不配置 TLS，也不需要 Nginx。
 

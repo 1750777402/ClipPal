@@ -61,7 +61,10 @@ def main():
             headers={"Authorization": f"Bearer {sync['deployment_token']}"},
         )
         with opener.open(req, timeout=5) as response:
-            return json.load(response)
+            envelope = json.load(response)
+            if envelope["code"] != 200 or not isinstance(envelope.get("data"), dict):
+                raise RuntimeError("同步服务未返回有效的 ApiResponse 成功数据。")
+            return envelope["data"]
 
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
         state = db.execute("SELECT pull_cursor FROM clip_sync_state WHERE id = 1").fetchone()
