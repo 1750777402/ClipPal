@@ -16,8 +16,18 @@
       <span class="loading-text">加载中...</span>
     </div>
 
+    <div v-else-if="loadError && displayCards.length === 0" class="empty-state load-error-state">
+      <div class="empty-text">剪贴板记录暂时无法加载</div>
+      <div class="empty-subtitle">请检查后重试</div>
+      <button class="load-retry-btn" type="button" @click="retryLoadRecords">重试</button>
+    </div>
+
     <!-- 骨架屏：在有数据时显示更平滑的加载状态 -->
     <div v-else-if="isRefreshing && cards.length > 0" class="clip-list" @scroll.passive="handleScroll" ref="scrollContainer">
+      <div v-if="loadError" class="load-error-banner" role="status">
+        列表更新失败，当前显示的是已有记录
+        <button class="load-retry-btn" type="button" @click="retryLoadRecords">重试</button>
+      </div>
       <div class="skeleton-container">
         <div v-for="n in 3" :key="`skeleton-${n}`" class="skeleton-card">
           <div class="skeleton-header">
@@ -53,8 +63,13 @@
 
     <!-- 正常数据显示 - 流式布局 -->
     <div class="clip-list" v-else ref="scrollContainer" @scroll.passive="handleScroll">
+      <div v-if="loadError && cards.length > 0" class="load-error-banner" role="status">
+        列表更新失败，当前显示的是已有记录
+        <button class="load-retry-btn" type="button" @click="retryLoadRecords">重试</button>
+      </div>
+
       <!-- 空状态显示 -->
-      <div v-if="displayCards.length === 0 && !isInitialLoading && !isRefreshing" class="empty-state">
+      <div v-if="displayCards.length === 0 && !isInitialLoading && !isRefreshing && !loadError" class="empty-state">
         <div class="empty-text">暂无数据</div>
         <div class="empty-subtitle">剪贴板记录为空</div>
       </div>
@@ -123,6 +138,7 @@ const search = ref('');
 const isInitialLoading = ref(false);  // 初始加载状态
 const isRefreshing = ref(false);      // 刷新状态
 const isFetchingMore = ref(false);
+const loadError = ref(false);
 const cards = ref<ClipRecord[]>([]);
 const page = ref(1);
 const pageSize = 20;
@@ -160,6 +176,8 @@ const displayCards = computed(() => {
   const keyword = search.value.trim().toLowerCase();
   const incoming: ClipRecord[] = [];
   for (const item of incomingByKey.value.values()) {
+    // IPC 数据异常时跳过该临时卡片，不能让一个坏的下载状态中断整个列表渲染。
+    if (!item || typeof item.content_key !== 'string' || typeof item.name !== 'string') continue;
     if (existing.has(item.content_key) || !item.name.toLowerCase().includes(keyword)) continue;
     incoming.push({
       id: 'download:' + item.content_key,
@@ -253,13 +271,18 @@ const silentRefresh = async () => {
     isInitialLoading.value = false;
     isFetchingMore.value = false;
     isRefreshing.value = true;
+    loadError.value = false;
     const response = await clipApi.getClipRecords({
       page: 1,
       size: pageSize,
       search: search.value
     });
     
-    if (requestId === requestSequence && requestSearch === search.value && isSuccess(response)) {
+    if (requestId === requestSequence && requestSearch === search.value) {
+      if (!isSuccess(response) || !Array.isArray(response.data)) {
+        loadError.value = true;
+        return;
+      }
       const data = response.data;
       // 平滑更新数据
       await nextTick();
@@ -269,13 +292,22 @@ const silentRefresh = async () => {
       hasMore.value = data.length >= pageSize;
       lastFetchTime.value = Date.now();
     }
-    
+  } catch (error) {
+    if (requestId === requestSequence) {
+      loadError.value = true;
+      if (import.meta.env.DEV) console.error('刷新剪贴板记录失败:', error);
+    }
   } finally {
     // 延迟移除刷新状态，让动画更平滑
     if (requestId === requestSequence) {
-      memoryManager.setTimeout(() => {
-        if (requestId === requestSequence) isRefreshing.value = false;
-      }, 300);
+      if (cards.value.length === 0) {
+        // 空结果需要立即显示空状态，不能让骨架屏分支继续占住列表。
+        isRefreshing.value = false;
+      } else {
+        memoryManager.setTimeout(() => {
+          if (requestId === requestSequence) isRefreshing.value = false;
+        }, 300);
+      }
     }
   }
 };
@@ -291,9 +323,15 @@ const resetAndFetch = () => {
   fetchClipRecords(true);
 };
 
+/** 重试时重新读取第一页，并让虚拟列表回到新结果的有效滚动范围。 */
+const retryLoadRecords = () => {
+  loadError.value = false;
+  resetAndFetch();
+};
+
 /** 加载当前页。刷新覆盖列表，加载下一页时追加结果。 */
 const fetchClipRecords = async (isRefresh = false) => {
-  if (!hasMore.value) return;
+  if (!isRefresh && !hasMore.value) return;
   // 分页不能打断正在进行的刷新，也不能重复请求同一页；显式刷新仍可接管旧请求。
   if (!isRefresh && (isInitialLoading.value || isRefreshing.value || isFetchingMore.value)) return;
   
@@ -308,6 +346,7 @@ const fetchClipRecords = async (isRefresh = false) => {
     isRefreshing.value = false;
     isInitialLoading.value = currentPage === 1 && cards.value.length === 0;
     isFetchingMore.value = currentPage > 1;
+    loadError.value = false;
 
     const response = await clipApi.getClipRecords({
       page: currentPage,
@@ -316,7 +355,11 @@ const fetchClipRecords = async (isRefresh = false) => {
     });
     
     // 请求序号和搜索词必须仍匹配，旧响应不能覆盖新一轮搜索。
-    if (requestId === requestSequence && requestSearch === search.value && isSuccess(response)) {
+    if (requestId === requestSequence && requestSearch === search.value) {
+      if (!isSuccess(response) || !Array.isArray(response.data)) {
+        loadError.value = true;
+        return;
+      }
       const data = response.data;
       
       if (isRefresh || currentPage === 1) {
@@ -329,8 +372,11 @@ const fetchClipRecords = async (isRefresh = false) => {
       page.value++;
       lastFetchTime.value = now;
     }
-    // 错误处理由API层自动处理，这里不需要额外逻辑
-    
+  } catch (error) {
+    if (requestId === requestSequence) {
+      loadError.value = true;
+      if (import.meta.env.DEV) console.error('加载剪贴板记录失败:', error);
+    }
   } finally {
     if (requestId === requestSequence) {
       isInitialLoading.value = false;
@@ -350,7 +396,7 @@ const handleScroll = () => {
   showBackToTop.value = newScrollTop > threshold;
 
   // 分页加载逻辑 - 滚动到底部时加载下一页
-  if (!isFetchingMore.value && hasMore.value && newScrollTop + clientHeight >= scrollHeight - 200) {
+  if (!loadError.value && !isFetchingMore.value && hasMore.value && newScrollTop + clientHeight >= scrollHeight - 200) {
     fetchClipRecords();
   }
 
@@ -426,14 +472,14 @@ let isScrollContainerUnmounted = false;
 
 onMounted(async () => {
   lastSearchValue.value = search.value;
+  // 列表查询不等待窗口事件订阅，避免事件系统初始化变慢时页面一直停在加载态。
+  void fetchClipRecords();
   const registeredListeners = await initEventListeners();
   if (isScrollContainerUnmounted) {
     registeredListeners.forEach((unlisten) => unlisten());
     return;
   }
   eventUnlisteners = registeredListeners;
-  void fetchClipRecords();
-  
 
 });
 
@@ -718,6 +764,33 @@ onBeforeUnmount(() => {
   font-size: 14px;
   color: var(--text-secondary, #666);
   opacity: 0.8;
+}
+
+.load-error-state {
+  gap: var(--spacing-sm);
+}
+
+.load-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  color: var(--text-secondary, #666);
+  font-size: 13px;
+}
+
+.load-retry-btn {
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 12px;
+  color: #fff;
+  background: var(--primary-color, #2c7a7b);
+  cursor: pointer;
+}
+
+.load-retry-btn:hover {
+  filter: brightness(1.08);
 }
 
 .bottom-loading {

@@ -63,13 +63,17 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
   const visibleRange = computed(() => {
     if (items.value.length === 0) return { startIndex: 0, endIndex: 0 }
 
-    const startIndex = Math.max(0, findIndexAtOffset(Math.max(0, scrollTop.value - overscan)))
-    const endIndex = Math.min(
-      items.value.length,
-      findIndexAtOffset(scrollTop.value + viewportHeight.value + overscan) + 1,
+    const lastIndex = items.value.length - 1
+    const startIndex = Math.min(
+      lastIndex,
+      Math.max(0, findIndexAtOffset(Math.max(0, scrollTop.value - overscan))),
     )
+    const endIndex = Math.min(items.value.length, Math.max(
+      startIndex + 1,
+      findIndexAtOffset(scrollTop.value + viewportHeight.value + overscan) + 1,
+    ))
 
-    return { startIndex, endIndex: Math.max(startIndex + 1, endIndex) }
+    return { startIndex, endIndex }
   })
 
   const visibleItems = computed<VirtualItem<T>[]>(() => {
@@ -88,6 +92,15 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
   const updateViewport = () => {
     const element = containerRef.value
     if (element) viewportHeight.value = element.clientHeight || viewportHeight.value
+  }
+
+  /** 列表缩短后将旧滚动位置压回新内容范围，避免虚拟窗口落在列表尾端之外。 */
+  const clampScrollPosition = () => {
+    const element = containerRef.value
+    if (!element) return
+    const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
+    if (element.scrollTop > maxScrollTop) element.scrollTop = maxScrollTop
+    scrollTop.value = element.scrollTop
   }
 
   const handleScroll = () => {
@@ -134,6 +147,7 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
     if (!element) return
     attachedElement = element
     updateViewport()
+    clampScrollPosition()
     element.addEventListener('scroll', handleScroll, { passive: true })
     observeVisibleItems()
   }
@@ -154,9 +168,18 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
 
   watch(containerRef, () => {
     detachScrollListener()
-    nextTick(attachScrollListener)
+    nextTick(async () => {
+      attachScrollListener()
+      await nextTick()
+      clampScrollPosition()
+    })
   })
   watch(visibleItems, observeVisibleItems, { flush: 'post' })
+  watch(totalHeight, async () => {
+    await nextTick()
+    updateViewport()
+    clampScrollPosition()
+  }, { flush: 'post' })
 
   const scrollToItem = (itemId: string, behavior: ScrollBehavior = 'smooth') => {
     const index = items.value.findIndex((item) => item.id === itemId)
