@@ -8,6 +8,7 @@ pub struct AppCapabilities {
     /// 当前编译版本：local / self-hosted / commercial。
     edition: &'static str,
     /// 当前安装包是否已明确启用自建同步。
+    #[cfg(feature = "sync")]
     cloud_sync: bool,
     /// 只有商业扩展提供账号入口。
     account: bool,
@@ -24,7 +25,7 @@ pub fn get_app_capabilities(state: tauri::State<'_, Arc<AppContext>>) -> Command
             else if cfg!(feature = "sync") { "self-hosted" } else { "local" },
         #[cfg(all(feature = "sync", not(feature = "commercial-extension")))]
         cloud_sync: crate::sync::runtime::enabled(),
-        #[cfg(not(all(feature = "sync", not(feature = "commercial-extension"))))]
+        #[cfg(feature = "commercial-extension")]
         cloud_sync: false,
         account: cfg!(feature = "commercial-extension"),
         max_records,

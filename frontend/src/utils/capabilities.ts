@@ -3,7 +3,7 @@ import { apiInvoke, isSuccess } from './api';
 
 export interface AppCapabilities {
   edition: 'local' | 'self-hosted' | 'commercial';
-  cloud_sync: boolean;
+  cloud_sync?: boolean;
   account: boolean;
   max_records: number;
 }

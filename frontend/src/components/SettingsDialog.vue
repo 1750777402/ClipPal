@@ -66,7 +66,7 @@
           </div>
 
           <SyncSettingsStatus v-if="SyncSettingsStatus && appCapabilities?.edition === 'self-hosted'"
-            :available="appCapabilities.cloud_sync" v-slot="{ statusText, checked, disabled, setEnabled }">
+            :available="appCapabilities.cloud_sync ?? false" v-slot="{ statusText, checked, disabled, setEnabled }">
             <div class="settings-item">
               <div class="settings-label">
                 <span>云同步</span>

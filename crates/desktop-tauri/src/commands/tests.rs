@@ -5,6 +5,13 @@ use tauri::{Manager, test::{mock_builder, mock_context, noop_assets, get_ipc_res
     webview::InvokeRequest, ipc::{CallbackFn, InvokeBody}};
 use crate::{app_context::AppContext, core::policy::LocalPolicy};
 
+// Mock IPC 必须使用当前平台的 Tauri 本地协议地址。
+const LOCAL_IPC_URL: &str = if cfg!(any(windows, target_os = "android")) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+
 #[test]
 fn image_viewer_opens_and_switches_verified_local_images() {
     use desktop_app_core::capture::{CaptureInput, CaptureService};
@@ -49,7 +56,7 @@ fn image_viewer_opens_and_switches_verified_local_images() {
             cmd: command.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
-            url: "http://tauri.localhost".parse().unwrap(),
+            url: LOCAL_IPC_URL.parse().unwrap(),
             body: InvokeBody::Json(body),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
@@ -97,7 +104,12 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
     std::fs::create_dir_all(&dir).unwrap();
     let local = runtime.block_on(async {
         let decode = |value: &str| -> clip_core::errors::AppResult<String> { Ok(value.into()) };
-        let local = desktop_app_core::LocalContext::open(&dir.join("test.db"), Some(dir.join("settings.json")), Arc::new(decode)).await.unwrap();
+        let local = desktop_app_core::LocalContext::open_with_resources(
+            &dir.join("test.db"),
+            Some(dir.join("settings.json")),
+            Arc::new(decode),
+            Some(dir.join("resources")),
+        ).await.unwrap();
         let record = clip_core::domain::clip::ClipRecord {
             r#type: "text".into(), content: Some("迁移后的本地 IPC".into()),
             content_key: "text:ipc-test-hash".into(), ..Default::default()
@@ -112,7 +124,7 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
     let invoke = |command: &str, body: Value| {
         get_ipc_response(&webview, InvokeRequest {
             cmd: command.into(), callback: CallbackFn(0), error: CallbackFn(1),
-            url: "http://tauri.localhost".parse().unwrap(), body: InvokeBody::Json(body),
+            url: LOCAL_IPC_URL.parse().unwrap(), body: InvokeBody::Json(body),
             headers: Default::default(), invoke_key: INVOKE_KEY.into(),
         })
     };
@@ -122,7 +134,9 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
     assert_eq!(response["data"][0]["id"], "1");
     assert_eq!(response["data"][0]["content"], "迁移后的本地 IPC");
     assert_eq!(response["error"], Value::Null);
-    for forbidden in ["sync_flag","cloud_source","os_type"]{assert!(response["data"][0].get(forbidden).is_none());}
+    for forbidden in ["sync_flag", "cloud_source", "os_type", "sync_content_key", "sync_skip_reason"] {
+        assert!(response["data"][0].get(forbidden).is_none());
+    }
     let pin:Value=invoke("set_pinned",json!({"param":{"record_id":"1","pinned_flag":1}})).unwrap().deserialize().unwrap();
     assert_eq!(pin["success"],true);
     let full:Value=invoke("get_full_text_content",json!({"param":{"record_id":"1"}})).unwrap().deserialize().unwrap();
@@ -131,8 +145,7 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
     let context = app.state::<Arc<AppContext>>();
     let source = dir.join("original.txt");
     std::fs::write(&source, "local file").unwrap();
-    std::fs::create_dir_all(dir.join("resources")).unwrap();
-    // 测试上下文未配置资源目录，文件保留外部引用；删除不能移除原件。
+    // 文件采集使用临时资源目录，删除记录后仍应保留原件。
     let file = runtime.block_on(async {
         desktop_app_core::capture::CaptureService::new(context.core(), &|value: &str| Ok(value.to_owned()))
             .capture(desktop_app_core::capture::CaptureInput::Files(Some(&vec![source.to_string_lossy().into_owned()])))
@@ -157,13 +170,16 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
     assert_eq!(invalid["data"], Value::Null);
     assert!(!invalid["error"]["code"].as_str().unwrap().is_empty());
     let capabilities: Value = invoke("get_app_capabilities", json!({})).unwrap().deserialize().unwrap();
-    assert_eq!(capabilities["data"]["cloud_sync"], false);
+    assert!(capabilities["data"].get("cloud_sync").is_none());
     assert_eq!(capabilities["data"]["account"], false);
     let permission: Value = invoke("get_auto_paste_permission", json!({})).unwrap().deserialize().unwrap();
     assert_eq!(permission["success"], true);
     assert_eq!(permission["code"], "ok");
     assert!(matches!(permission["data"].as_str(), Some("required" | "granted" | "not_required")));
     assert!(invoke("login", json!({})).is_err());
+    for command in ["get_sync_status", "set_sync_enabled", "get_sync_card_states"] {
+        assert!(invoke(command, json!({})).is_err());
+    }
     drop(webview);
     drop(context);
     drop(app);
