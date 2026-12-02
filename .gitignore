@@ -30,4 +30,5 @@ clip_record.db-wal
 
 src-tauri/logs
 
-src-tauri/config.json
+/src-tauri/app.config.json5
+/src-tauri/config.json

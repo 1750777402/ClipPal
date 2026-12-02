@@ -1,0 +1,17 @@
+{
+  // 全新单机版可使用此公开默认值。已有数据时填写原配置中的密钥。
+  // 自建部署填写自己的内容密钥，同一部署的各设备使用相同值。
+  app_secret: {
+    secret_key: "jW8QgaaT7QH5T8bZg4IYOk099gCbU2JzrhC+P+Zy94d="
+  },
+
+  // 自建版才需要配置云同步。
+  cloud_sync: {
+    // 配好服务地址和令牌后设为 true。
+    enabled: false,
+    // 正式部署填写 HTTPS 地址。本机调试可用 http://127.0.0.1:8080。
+    domain: "https://clipboard.example.com",
+    // 填写自建服务端生成的部署令牌。
+    deployment_token: "REPLACE_WITH_A_RANDOM_DEPLOYMENT_TOKEN"
+  }
+}

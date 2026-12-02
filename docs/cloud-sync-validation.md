@@ -36,12 +36,12 @@
 
 ## 真实桌面联调
 
-用 `cargo dev-sync` 和 IDEA 启动日常使用的客户端、服务端，再运行 `python3 scripts/test-cloud-sync.py`。脚本通过系统剪贴板写入文本，核对日常 SQLite 和服务端已提交的 MySQL 变更，等待客户端推进游标并确认待上传动作。测试记录保留在同一份历史里。 [本地同步联调](local-sync-development.md#5-自动验证)
+用 `cargo dev-sync` 和 IDEA 启动日常使用的客户端和服务端，按本地联调步骤手动复制文本并核对两端的记录。 [本地同步联调](local-sync-development.md#4-手动验证)
 
 2026-11-26 在 macOS 使用日常数据库实测通过。样例 `ClipPal 云同步联调 9dce33412675` 写入本地 SQLite（记录 ID `36`），服务端返回 MySQL 已提交的同步序号 `16`。客户端已推进游标并确认上传队列中的该条动作。
 
 ## 其余检查与范围
 
-`cargo check --workspace`、自建 feature 编译检查和 `scripts/check-v2-structure.py` 均通过。编译仍有已有的 macOS 依赖弃用和未使用代码告警。
+`cargo check --workspace`、自建 feature 编译检查和当时的模块边界检查均通过。编译仍有已有的 macOS 依赖弃用和未使用代码告警。
 
 下一步适合进行真实双机桌面验收，包括剪贴板事件触发、页面刷新、HTTPS 反向代理和外网断线恢复。图片、文件和 OSS 业务尚未实现，不包含在本次“文本同步通过”的结论中。

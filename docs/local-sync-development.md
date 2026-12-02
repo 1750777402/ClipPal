@@ -16,27 +16,43 @@ Tauri 自建版调试客户端 → http://127.0.0.1:8080 → Spring Boot 内嵌 
 
 打开同级 `clip-pal-sync` 工程，使用 JDK 21，直接运行 `ClipPalSyncApplication` 的 `main` 方法，工作目录设为服务端工程根目录。也可以在该目录运行 `./mvnw spring-boot:run`，Windows 使用 `mvnw.cmd spring-boot:run`。
 
-开发环境默认启用 `dev`。部署令牌和内容密钥可由进程环境变量或服务端根目录下被 Git 忽略的 `.env` 提供。首次配置可参考 `.env.example`。MySQL `mysql84` 容器需要处于运行状态。本机日常联调固定使用 `clip_pal_sync`，首次初始化或重置时在该库执行 `sql/init.sql`。
+开发环境默认启用 `dev`。首次配置时，把服务端的 `src/main/resources/application-dev.yml` 复制到服务端工程根目录，再填写数据库连接、`clip-pal.security.deployment-token` 和 `clip-pal.sync.content-key`。需要同步图片和文件时，在同一个根目录文件中填写 `clip-pal.oss` 并启用。Git 忽略根目录的 `application-dev.yml`。`.env` 供 Docker Compose 启动 MySQL 使用。
+
+MySQL `mysql84` 容器需要处于运行状态。本机日常联调固定使用 `clip_pal_sync`，首次初始化或重置时在该库执行 `sql/init.sql`。
 
 服务应在 `http://127.0.0.1:8080/actuator/health` 返回 `UP`。本机 Tomcat 不配置 TLS，也不需要 Nginx。
 
 ## 2. 配置客户端
 
-`src-tauri/config.json` 是被 Git 忽略的本机打包配置，已有 `app_secret` 必须保留。本轮已将开发配置指向本机，并与服务端已有的令牌、内容密钥核对一致。
+首次配置时，把 `src-tauri/app.config.example.json5` 复制为同目录的 `app.config.json5`。这份支持注释的本机打包配置由 Git 忽略。已有数据库时沿用原来的 `app_secret.secret_key`。
 
 需要关注的同步字段：
 
-```json
+```json5
 {
-  "cloud_sync": {
-    "enabled": true,
-    "domain": "http://127.0.0.1:8080",
-    "deployment_token": "填写与服务端相同的部署令牌"
+  cloud_sync: {
+    enabled: true,
+    // IDEA 启动的本机同步服务
+    domain: "http://127.0.0.1:8080",
+    deployment_token: "填写与服务端相同的部署令牌",
   }
 }
 ```
 
-上面只展示同步部分，不能用它覆盖整个配置文件。`deployment_token` 对应服务端 `clip-pal.security.deployment-token`。`app_secret.secret_key` 经过字符混淆，服务端 `clip-pal.sync.content-key` 必须使用还原后的真实32字节密钥；本轮没有修改已有内容密钥。
+把上面的 `cloud_sync` 合并到原配置。`deployment_token` 对应服务端 `clip-pal.security.deployment-token`。`app_secret.secret_key` 按客户端字符替换规则还原后，应与服务端 `clip-pal.sync.content-key` 一致。
+
+全新的自建部署可以用 Node.js 生成内容密钥。生成结果避开了客户端会替换的字符，可直接填到两端。部署令牌请另外生成。
+
+```sh
+node -e "
+const { randomBytes } = require('node:crypto')
+let key
+do {
+  key = randomBytes(32).toString('base64')
+} while (/[jWQICJUd]/.test(key))
+console.log(key)
+"
+```
 
 配置在编译时嵌入。修改后要重新编译启动客户端，运行中的旧单机进程不会自动变成自建版。
 
@@ -73,14 +89,4 @@ FROM clip_sync_change ORDER BY id DESC LIMIT 20;
 4. 在自建版确认删除一条文本记录，应新增 `delete` 动作，云端记录的 `del_flag` 变为 1。本地容量淘汰只清理当前设备的历史。
 5. 停止Java后继续复制，再启动Java，等待重试。记录应补传，客户端上传队列最终清空。
 
-要验证多设备，请使用第二台设备或下方的隔离自动测试；同一份应用的单实例机制不允许直接同时打开两个正常桌面进程。
-
-## 5. 自动验证
-
-用日常配置启动客户端和服务端，确认同步已连接，再从客户端仓库根目录执行。
-
-```bash
-python3 scripts/test-cloud-sync.py
-```
-
-脚本会向系统剪贴板写入一条带唯一编号的测试文本。它以只读方式查询日常 SQLite，再通过现有服务的变更接口核对 MySQL 提交、游标和队列确认。样例会留在剪贴板和两端记录中。断网补传和跨端删除按上一节验证。
+要验证多设备，请在第二台设备上连接同一个服务端，确认新增和删除能同步到另一台设备。

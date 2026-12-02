@@ -27,8 +27,8 @@ macOS 和 Windows 使用相同的 Cargo 命令。
 ### 启动自建版并联调云同步
 
 1. 启动本机 MySQL 8。如果使用现有的 Docker 容器，运行 `docker start mysql84`。第一次使用开发库时，选中专用的 `clip_pal_sync` 库，执行服务端的 `sql/init.sql`。
-2. 用 IDEA 打开同级的 `clip-pal-sync` 工程，选择 JDK 21，运行 `ClipPalSyncApplication` 的 `main` 方法。默认启用 `dev`，从服务端工程根目录的 `.env` 读取本机凭证。访问 `http://127.0.0.1:8080/actuator/health`，确认返回 `UP`。
-3. 首次配置时，在客户端的 `src-tauri/config.json` 中将 `cloud_sync.enabled` 设为 `true`，将 `cloud_sync.domain` 设为 `http://127.0.0.1:8080`。客户端部署令牌与服务端保持一致，客户端密钥解混淆后应与服务端 `clip-pal.sync.content-key` 一致。保留已有的 `app_secret`。 [配置字段与 IDEA 启动参数](docs/local-sync-development.md)
+2. 用 IDEA 打开同级的 `clip-pal-sync` 工程，选择 JDK 21，运行 `ClipPalSyncApplication` 的 `main` 方法。默认启用 `dev`，从服务端工程根目录的 `application-dev.yml` 读取本机配置。访问 `http://127.0.0.1:8080/actuator/health`，确认返回 `UP`。
+3. 首次配置时，在客户端的 `src-tauri/app.config.json5` 中将 `cloud_sync.enabled` 设为 `true`，将 `cloud_sync.domain` 设为 `http://127.0.0.1:8080`。客户端部署令牌与服务端保持一致，客户端密钥解混淆后应与服务端 `clip-pal.sync.content-key` 一致。保留已有的 `app_secret`。 [配置字段与 IDEA 启动参数](docs/local-sync-development.md)
 4. 如果有旧的开发进程，先按 `Ctrl+C` 停止，并从托盘退出旧 ClipPal。在 VS Code 终端运行 `cargo dev-sync`。
 
 两个版本都使用和安装版相同的 ClipPal 数据根目录。macOS 默认是 `~/Library/Application Support/ClipPal`，Windows 默认是 `%LOCALAPPDATA%\ClipPal\data`。数据库位于根目录下的 `data/clip_record.db`，Windows 完整路径为 `%LOCALAPPDATA%\ClipPal\data\data\clip_record.db`。平时切换版本只需换命令。自建版首次绑定时，会将符合条件的已有文本纳入同步。
@@ -42,8 +42,7 @@ macOS 和 Windows 使用相同的 Cargo 命令。
 | 检查 Rust workspace | `cargo check --workspace --locked` |
 | 检查自建版 Rust 编译 | `cargo check -p ClipPal --no-default-features --features self-hosted --locked` |
 | 检查 Vue 类型并构建前端 | `npm --prefix frontend run build`，Windows PowerShell 用 `npm.cmd` |
-| 检查 v2 模块边界 | `python3 scripts/check-v2-structure.py` |
-| 用系统剪贴板验证自建同步 | 启动日常 Java 服务和 `cargo dev-sync` 后，运行 `python3 scripts/test-cloud-sync.py` |
+| 检查单机版依赖 | `cargo tree -p ClipPal --no-default-features --features local --edges normal` |
 
 ## 从零打包桌面端
 
@@ -101,6 +100,8 @@ npm.cmd --prefix frontend ci
 ```
 
 首次构建还会下载 Rust 依赖和平台打包工具，请保持网络连接。`frontend/package-lock.json` 和 `Cargo.lock` 固定依赖版本，建议保留并使用仓库提供的版本。
+
+首次构建前，把 `src-tauri/app.config.example.json5` 复制为同目录的 `app.config.json5`。全新单机版可直接使用样例值。已有配置时保留原来的 `app_secret.secret_key`，以便继续读取本地历史。自建版按联调文档填写私有内容密钥、部署令牌和地址。 [本地同步联调](docs/local-sync-development.md)
 
 ### 3. 按需打包
 

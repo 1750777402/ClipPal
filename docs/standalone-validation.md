@@ -27,7 +27,7 @@ cargo test -p clip-core -p desktop-app-core -p clipboard-listener -p tauri-plugi
 cargo test -p desktop-tauri --lib
 cargo test -p desktop-tauri --no-default-features --features self-hosted --lib
 cargo test -p desktop-tauri --no-default-features --features commercial --lib
-python3 scripts/check-v2-structure.py
+cargo tree -p ClipPal --no-default-features --features local --edges normal
 cd frontend
 npm run build
 ```
@@ -156,12 +156,12 @@ Apple SDK 的 AXUIElement.h 明确说明系统提示异步展示，不改变本�
 - 业务测试验证首尾空白和纯空白保真、加密原文恢复、重复内容不增加记录、搜索重建、
   图片复用、文件重命名、同名多文件按资源 ID 精确复制、缺失文件阻止复制、目录原件保护、
   资源越界保护、失败缓存回收和大文件完整摘要区分。
-- 前端 TypeScript/Vite 默认构建及 commercial 模式构建。脚本 check-local-frontend.py
-  验证单机产物不含商业/同步命令和残留商业资产；商业验证输出到 /tmp 独立目录。
+- 前端 TypeScript/Vite 默认构建及 commercial 模式构建。单机产物检查确认无商业或同步命令及残留商业资产。
+  商业验证输出到 /tmp 独立目录。
 - Vue SSR 渲染 Text/File/Image 卡片：原有卡片头和内容结构、文本展示以及同名文件的
   两个独立复制按钮均正常。Vite 的可选 HMR 端口受沙箱限制，但 SSR 检查本身完整通过。
 - ClipCard、ScrollContainer、SettingsDialog 的 style scoped 区块与改造前逐字一致。
-- check-v2-structure.py 扩展了领域/仓储禁入检查，不再只检查 Cargo 依赖方向。
+- 结构验证覆盖了 Cargo 依赖方向及领域和仓储的模块边界。
 - cargo tauri build --debug --no-bundle 以及 macOS .app 打包通过；后者使用 /tmp 临时配置
   关闭更新产物生成，不需要更新签名私钥，不修改正式发布配置。本轮打包不运行正式应用，
   不访问正式数据。

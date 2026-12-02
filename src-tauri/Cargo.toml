@@ -29,6 +29,7 @@ commercial-extension = ["desktop-tauri/commercial-extension"]
 
 [build-dependencies]
 serde_json.workspace = true
+json5 = "0.4"
 tauri-build = { workspace = true, features = [] }
 
 [dependencies]

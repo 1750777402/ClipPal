@@ -80,7 +80,7 @@
 - 本地业务在 `crates/desktop-app-core`、`crates/clip-core`，桌面系统适配在 `crates/desktop-tauri/src/desktop`，IPC 编排在 `core/application` 与 `commands`。这仍属于后端，前端只处理显示和交互。
 - 旧 `biz/services/infra/domain/dto/utils/api/system` 目录和散落的托盘/窗口入口已经删除，不新增兼容转发层。
 - 单机删除直接清理数据库、搜索索引和受管缓存，不等待同步确认；不得删除用户原始文件。
-- 结构检查使用 `python3 scripts/check-v2-structure.py`。自动化测试使用临时数据库。
+- 使用 `cargo tree -p ClipPal --no-default-features --features local --edges normal` 检查单机版依赖。自动化测试使用临时数据库。
 
 - `src-tauri/src` 只允许 `main.rs` / `lib.rs`，不得重新添加业务、IPC、系统适配或生命周期模块。
 - 打包壳内的插件直接依赖用于 Tauri 构建权限元数据，不代表插件实现归属启动壳；不要删除这些声明导致 capability 失效。

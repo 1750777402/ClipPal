@@ -7,6 +7,7 @@ name = "ClipPal"
 version = "1.0.7"
 dependencies = [
  "desktop-tauri",
+ "json5",
  "log",
  "serde_json",
  "tauri",
