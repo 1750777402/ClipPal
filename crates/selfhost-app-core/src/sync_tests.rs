@@ -151,6 +151,7 @@ impl SyncTransport for FakeServer {
         let index = request.after as usize;
         let changes = state.committed.get(index).map(|op| Change {
             sync_seq: (index + 1) as i64,
+            operation_id: Some(op.operation_id.clone()),
             committed_at: op.created_at,
             content_key: op.content_key.clone(),
             action: op.action.clone(),
@@ -261,7 +262,8 @@ async fn reopening_sync_restores_card_status_and_reports_connection() {
         #[derive(serde::Deserialize)]
         struct Count { count: i64 }
         let rows: Vec<Count> = app.local().db().query_decode(
-            "SELECT COUNT(*) AS count FROM clip_sync_record WHERE record_id=? AND upload_status=1",
+            "SELECT COUNT(*) AS count FROM clip_sync_record
+             WHERE record_id=? AND action='upsert' AND upload_status=1",
             vec![rbs::to_value!(record_id)],
         ).await.unwrap();
         rows[0].count
@@ -388,6 +390,7 @@ async fn failed_page_rolls_back_records_and_cursor_and_does_not_enqueue() {
     let make_page = || PullPage {
         changes: ["first", "second"].into_iter().enumerate().map(|(index, value)| Change {
             sync_seq: index as i64 + 1,
+            operation_id: None,
             committed_at: 1, content_key: text_key(value),
             action: Action::Upsert { ciphertext: encode(value).unwrap() },
         }).collect(),
@@ -408,6 +411,61 @@ async fn failed_page_rolls_back_records_and_cursor_and_does_not_enqueue() {
     assert_eq!(store.cursor().await.unwrap(), 2);
     assert_eq!(app.local().repositories().clip_records().count().await.unwrap(), 2);
     assert!(store.pending().await.unwrap().is_empty());
+    let states = sync_store::card_uploads(app.local().db(), &[text_key("first"), text_key("second")])
+        .await.unwrap();
+    assert_eq!(states.get(&text_key("first")), Some(&None));
+    assert_eq!(states.get(&text_key("second")), Some(&None));
+}
+
+/// 本机动作回流时保持原待传状态，远端动作落库后留下可跨重启恢复的完成标记。
+#[tokio::test]
+async fn pulled_card_marker_tracks_source_and_preserves_pending_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let app = open(&path).await;
+    let record = capture(&app, "same text on two devices").await;
+    let key = record.content_key.clone();
+    sync_store::initialize(app.local().db()).await.unwrap();
+    sync_store::initialize_history(app.local(), SyncLimits::default()).await.unwrap();
+    let sync = store(&app);
+    let pending = sync.pending().await.unwrap();
+    let page = |seq, operation_id: &str| PullPage {
+        changes: vec![Change {
+            sync_seq: seq, operation_id: Some(operation_id.into()), committed_at: seq,
+            content_key: key.clone(), action: pending[0].action.clone(),
+        }],
+        has_more: false,
+    };
+    sync.apply(0, page(1, &pending[0].operation_id)).await.unwrap();
+    async fn pull_markers(db: &rbatis::RBatis) -> Vec<String> {
+        #[derive(serde::Deserialize)]
+        struct Marker { operation_id: String }
+        let rows: Vec<Marker> = db.query_decode(
+            "SELECT operation_id FROM clip_sync_record WHERE action='pull' AND upload_status=1",
+            vec![],
+        ).await.unwrap();
+        rows.into_iter().map(|row| row.operation_id).collect()
+    }
+    assert!(pull_markers(app.local().db()).await.is_empty());
+
+    sync.apply(1, page(2, "other-device-first")).await.unwrap();
+    sync.apply(2, page(3, "other-device-repeat")).await.unwrap();
+    assert_eq!(pull_markers(app.local().db()).await, vec!["other-device-first"]);
+    let keys = [key.clone()];
+    let cards = sync_store::card_uploads(app.local().db(), &keys).await.unwrap();
+    assert_eq!(cards.get(&key), Some(&Some(pending[0].operation_id.clone())));
+    assert_eq!(sync.pending().await.unwrap().len(), 1);
+    sync.confirm(&pending).await.unwrap();
+    assert!(sync.pending().await.unwrap().is_empty());
+    drop(sync);
+    drop(app);
+
+    let reopened = open(&path).await;
+    let cards = sync_store::card_uploads(reopened.local().db(), &keys).await.unwrap();
+    assert_eq!(cards.get(&key), Some(&None));
+    assert_eq!(pull_markers(reopened.local().db()).await, vec!["other-device-first"]);
+    ClipRecordService::new(reopened.local()).delete_record(record.id.to_string()).await.unwrap();
+    assert!(pull_markers(reopened.local().db()).await.is_empty());
 }
 
 #[tokio::test]
@@ -470,7 +528,7 @@ async fn remote_delete_waits_for_pending_upsert_before_advancing_cursor() {
     let pending = store.pending().await.unwrap();
     let delete = || PullPage {
         changes: vec![Change {
-            sync_seq: 1, committed_at: 1,
+            sync_seq: 1, operation_id: None, committed_at: 1,
             content_key: text_key("keep until confirmed"), action: Action::Delete,
         }],
         has_more: false,
@@ -580,7 +638,7 @@ async fn image_download_retries_without_advancing_cursor() {
     server.state.lock().unwrap().objects.insert(manifest.object_id.clone(), bytes.clone());
     let key = content_key::image_key(&bytes);
     let change = Change {
-        sync_seq: 1, committed_at: 1, content_key: key.clone(),
+        sync_seq: 1, operation_id: None, committed_at: 1, content_key: key.clone(),
         action: Action::Upsert { ciphertext: encode(&serde_json::to_string(&manifest).unwrap()).unwrap() },
     };
     let page = || PullPage { changes: vec![change.clone()], has_more: false };
@@ -594,6 +652,8 @@ async fn image_download_retries_without_advancing_cursor() {
         .await.unwrap().unwrap().resources.remove(0);
     let location = desktop_app_core::records::resolve_resource(app.local(), &resource).unwrap();
     assert_eq!(std::fs::read(location).unwrap(), bytes);
+    let cards = sync_store::card_uploads(app.local().db(), &[key.clone()]).await.unwrap();
+    assert_eq!(cards.get(&key), Some(&None));
 }
 
 /// 删除本机备份后，跳过新增附件，但继续提交显式跨端删除和后续文本。

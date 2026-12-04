@@ -13,7 +13,7 @@
 | 位置 | 表 | 职责 |
 | --- | --- | --- |
 | SQLite | `clip_record`、`clip_record_resource` | 记录正文和本机资源 |
-| SQLite | `clip_sync_record` | 新增动作按 `record_id` 关联记录，已确认的新增状态随本机记录保存。删除动作按 `content_key` 独立保留，云端确认后清理 |
+| SQLite | `clip_sync_record` | 本机新增用 `action='upsert'`，拉取完成用 `action='pull'`，两者按 `record_id` 关联记录。拉取标记保存云端返回的动作 ID，旧服务端省略 ID 时留空。删除动作按 `content_key` 独立保留，云端确认后清理 |
 | SQLite | `clip_sync_state` | 已落库的 `pull_cursor` 和附件能力 |
 | MySQL | `clip_record` | 内容的最终状态，`content` 保存加密文本或加密附件描述 |
 | MySQL | `clip_sync_change` | 有序的 `upsert` 和 `delete` 动作，正文通过 `record_id` 读取 |
@@ -43,4 +43,4 @@
 
 文本原文、图片或单个文件默认最多同步 5 MiB。多文件、目录和超限记录保存在本机。附件从应用维护的本机副本读取。客户端通过签名地址直接上传或下载，MySQL 只保存稳定对象标识、文件名、大小和摘要等加密描述。自建部署者可访问自己的同步数据。
 
-上传和下载共用两个传输名额。失败后重试整个附件，下载成功并校验摘要后才落库并推进游标。卡片上传状态来自本地同步表，运行时叠加传输进度。 [服务端配置与本机验收](local-sync-development.md)
+上传和下载共用两个传输名额。失败后重试整个附件，下载成功并校验摘要后才落库并推进游标。卡片状态来自本地同步表，运行时叠加传输进度。上传确认和拉取完成都显示绿色圆点，同内容的本机待上传动作优先显示。 [服务端配置与本机验收](local-sync-development.md)

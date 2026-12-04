@@ -1,4 +1,4 @@
-//! SQLite 同步仓储。同一张表保存待上传动作和上传确认，附件上传使用本机受管备份。
+//! SQLite 同步仓储。同一张表保存待上传动作、上传确认和拉取完成标记。
 use crate::{attachment, transfers::{CardSyncStatus, Direction, IncomingAttachment, Transfers, CONCURRENT_FILES}};
 use futures_util::future::join_all;
 use async_trait::async_trait;
@@ -64,12 +64,13 @@ pub(crate) async fn initialize(db: &RBatis) -> AppResult<()> {
         )",
         "CREATE TABLE IF NOT EXISTS clip_sync_record (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            operation_id TEXT NOT NULL UNIQUE, content_key TEXT NOT NULL, created_at INTEGER NOT NULL,
-            action TEXT NOT NULL CHECK(action IN ('upsert','delete')),
+            operation_id TEXT UNIQUE, content_key TEXT NOT NULL, created_at INTEGER NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('upsert','delete','pull')),
             upload_status INTEGER NOT NULL DEFAULT 0,
             record_id INTEGER REFERENCES clip_record(id) ON DELETE CASCADE,
-            CHECK((action='delete' AND upload_status=0 AND record_id IS NULL)
-               OR (action='upsert' AND upload_status IN (0,1) AND record_id IS NOT NULL))
+            CHECK((action='delete' AND operation_id IS NOT NULL AND upload_status=0 AND record_id IS NULL)
+               OR (action='upsert' AND operation_id IS NOT NULL AND upload_status IN (0,1) AND record_id IS NOT NULL)
+               OR (action='pull' AND upload_status=1 AND record_id IS NOT NULL))
         )",
     ] {
         tx.exec(sql, vec![]).await?;
@@ -143,7 +144,7 @@ pub(crate) async fn initialize_history(local: &LocalContext, limits: SyncLimits)
     Ok(())
 }
 
-/// 查询可见卡片的上传状态。同一条记录有新动作时，以最新的待传动作为准。
+/// 查询可见卡片的同步状态。同一条记录有新动作时，以最新的待传动作为准。
 pub(crate) async fn card_uploads(
     db: &RBatis, keys: &[String],
 ) -> AppResult<BTreeMap<String, Option<String>>> {
@@ -151,7 +152,7 @@ pub(crate) async fn card_uploads(
     #[derive(Deserialize)]
     struct Row { content_key: String, operation_id: Option<String> }
     let placeholders = vec!["?"; keys.len()].join(",");
-    // 有操作 ID 就是待上传。用 EXISTS 判断已上传，避免同一记录的多次确认返回重复卡片。
+    // 有待传动作时优先返回其 ID。上传确认和拉取完成标记都满足已同步状态。
     let rows: Vec<Row> = db.query_decode(
         &format!("SELECT r.content_key, q.operation_id
                   FROM clip_record r
@@ -578,7 +579,7 @@ impl SqliteSyncStore {
         Ok(PreparedChange::Attachment(file))
     }
 
-    /// 复用单机写入和物理删除，不调用本机采集扩展，因此不会重复上传远端动作。
+    /// 复用单机写入和物理删除，在补拉事务内同时登记记录的拉取状态。
     async fn replay(
         &self, tx: &dyn Executor, change: &Change, prepared: &PreparedChange,
     ) -> AppResult<Option<Effect>> {
@@ -616,6 +617,8 @@ impl SqliteSyncStore {
                         && desktop_app_core::records::resolve_resource(&self.local, resource)
                             .is_ok_and(|path| path.is_file()))
                     {
+                        // 已有可用副本时也要登记同步完成，卡片会在下一轮查询时读取标记。
+                        mark_pulled(tx, existing.id, change).await?;
                         return Ok(None);
                     }
                     old = Some(ClipRecord { id: existing.id, resources, ..Default::default() });
@@ -630,8 +633,33 @@ impl SqliteSyncStore {
             content, resources, created_at: change.committed_at,
             last_copied_at: change.committed_at, ..Default::default()
         }).await?;
+        mark_pulled(tx, saved.id, change).await?;
         Ok(Some(Effect::Add(saved.id, plaintext, replaced)))
     }
+}
+
+/// 按本地记录保存 action='pull' 的完成标记，沿用云端返回的动作 ID。
+async fn mark_pulled(tx: &dyn Executor, record_id: i64, change: &Change) -> AppResult<()> {
+    // 已有完成状态直接复用。本机上传动作被服务端返回时继续等待原上传确认。
+    // 旧服务端未返回动作 ID 时，沿用已有的本机动作状态。新标记的动作 ID 留空。
+    tx.exec(
+        "INSERT INTO clip_sync_record(operation_id,content_key,created_at,action,upload_status,record_id)
+         SELECT ?,?,?,'pull',1,?
+         WHERE NOT EXISTS (
+             SELECT 1 FROM clip_sync_record WHERE record_id=?
+               AND (upload_status=1 OR ? IS NULL OR operation_id=?)
+         )",
+        vec![
+            to_value!(&change.operation_id),
+            to_value!(&change.content_key),
+            to_value!(change.committed_at),
+            to_value!(record_id),
+            to_value!(record_id),
+            to_value!(&change.operation_id),
+            to_value!(&change.operation_id),
+        ],
+    ).await?;
+    Ok(())
 }
 
 /// 从已初始化的本机状态获取提交过的补拉游标。

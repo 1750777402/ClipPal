@@ -97,6 +97,9 @@ pub struct UploadResponse {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Change {
     pub sync_seq: i64,
+    /// 用于识别本机已入队的动作。旧服务端可能不返回此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     pub committed_at: i64,
     pub content_key: String,
     #[serde(flatten)]

@@ -535,7 +535,7 @@ const retryLoadImage = async () => {
 const syncLabels = {
     pending_upload: '待上传',
     uploading: '上传中',
-    uploaded: '已上传完成',
+    uploaded: '已同步',
     pending_download: '待下载',
     downloading: '下载中',
 } satisfies Record<CardSyncStatus, string>;

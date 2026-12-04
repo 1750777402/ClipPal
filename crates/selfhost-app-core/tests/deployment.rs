@@ -22,10 +22,11 @@ fn rejects_invalid_deployment_configuration_and_credential_routing() {
     }
 }
 
-/// 自建版可以通过另一台电脑的局域网地址连接同步服务。
+/// 自建版可以通过另一台电脑的 Nginx HTTP 默认端口连接同步接口和 SSE。
 #[tokio::test]
 async fn self_hosted_configuration_supports_lan_http() {
-    let config = DeploymentConfig::new("http://192.168.1.13:8080", "test-token").unwrap();
+    let config = DeploymentConfig::new("http://192.168.1.12", "test-token").unwrap();
     let connection = config.connection().await.unwrap();
-    assert_eq!(connection.request_url("sync/limits").unwrap(), "http://192.168.1.13:8080/sync/limits");
+    assert_eq!(connection.request_url("sync/limits").unwrap(), "http://192.168.1.12/sync/limits");
+    assert_eq!(connection.request_url("sync/events").unwrap(), "http://192.168.1.12/sync/events");
 }
