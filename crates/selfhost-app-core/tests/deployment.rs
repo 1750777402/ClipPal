@@ -14,7 +14,7 @@ async fn deployment_auth_works_without_account_and_does_not_refresh_on_401() {
 
 #[test]
 fn rejects_invalid_deployment_configuration_and_credential_routing() {
-    for endpoint in ["http://sync.test", "https://user:password@sync.test", "https://sync.test?token=secret", "https://sync.test#secret"] {
+    for endpoint in ["ftp://sync.test", "https://user:password@sync.test", "https://sync.test?token=secret", "https://sync.test#secret"] {
         assert!(DeploymentConfig::new(endpoint, "token").is_err());
     }
     for token in ["", "with space", "injected\r\nheader"] {
@@ -22,13 +22,10 @@ fn rejects_invalid_deployment_configuration_and_credential_routing() {
     }
 }
 
-/// 直接验证桌面自建配置接入了受限的回环HTTP规则，发布构建仍然拒绝HTTP。
+/// 自建版可以通过另一台电脑的局域网地址连接同步服务。
 #[tokio::test]
-async fn self_hosted_debug_configuration_supports_local_tomcat() {
-    let config = DeploymentConfig::new("http://127.0.0.1:8080", "test-token");
-    assert_eq!(config.is_ok(), cfg!(debug_assertions));
-    if let Ok(config) = config {
-        assert_eq!(config.connection().await.unwrap().request_url("sync/limits").unwrap(),
-            "http://127.0.0.1:8080/sync/limits");
-    }
+async fn self_hosted_configuration_supports_lan_http() {
+    let config = DeploymentConfig::new("http://192.168.1.13:8080", "test-token").unwrap();
+    let connection = config.connection().await.unwrap();
+    assert_eq!(connection.request_url("sync/limits").unwrap(), "http://192.168.1.13:8080/sync/limits");
 }

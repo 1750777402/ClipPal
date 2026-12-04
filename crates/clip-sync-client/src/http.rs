@@ -1,4 +1,4 @@
-//! HTTPS 和 SSE 共用部署令牌及连接池。连接绑定到一个已验证的部署地址。
+//! 同步 API 请求和 SSE 共用部署令牌及连接池。连接绑定到一个已验证的部署地址。
 use super::{protocol::*, StreamEvent, SyncError, SyncTransport, TransferProgress};
 use crate::auth::SyncConnection;
 use async_trait::async_trait;
@@ -11,7 +11,7 @@ const SSE_IDLE: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_SSE_LINE: usize = 8 * 1024;
 
-/// 自建版 HTTPS 传输。商业版可以另接账号和令牌更新的实现。
+/// 同步服务的 HTTP 和 HTTPS 传输。商业版可以另接账号和令牌更新的实现。
 pub struct HttpsTransport {
     http: Client,
     connection: SyncConnection,

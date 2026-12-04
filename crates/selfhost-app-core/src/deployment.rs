@@ -9,7 +9,7 @@ pub struct DeploymentConfig {
 impl DeploymentConfig {
     /// 打包时注入认证配置。同步限额由自建版代码及服务端握手提供。
     pub fn new(endpoint: &str, token: &str) -> Result<Self, String> {
-        Ok(Self { connection: SyncConnection::for_development(endpoint, token)? })
+        Ok(Self { connection: SyncConnection::for_self_hosted(endpoint, token)? })
     }
 }
 #[async_trait]

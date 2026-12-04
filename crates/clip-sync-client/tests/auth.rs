@@ -8,17 +8,19 @@ fn keeps_authorization_within_the_configured_deployment() {
     }
 }
 
-/// 本地HTTP只允许开发入口和调试构建，不能通过普通连接或公网地址绕过HTTPS。
+/// 自建同步接受 HTTP 和 HTTPS，商业认证入口要求 HTTPS。
 #[test]
-fn development_http_is_limited_to_loopback_and_debug_builds() {
-    for endpoint in ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"] {
+fn self_hosted_connections_accept_http_and_https() {
+    for endpoint in ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080",
+        "http://192.168.1.13:8080", "http://sync.example.test"] {
         assert!(SyncConnection::new(endpoint, "test-token").is_err());
-        assert_eq!(SyncConnection::for_development(endpoint, "test-token").is_ok(), cfg!(debug_assertions));
+        let connection = SyncConnection::for_self_hosted(endpoint, "test-token").unwrap();
+        assert_eq!(connection.request_url("sync/limits").unwrap(), format!("{endpoint}/sync/limits"));
     }
-    for endpoint in ["http://192.168.1.2:8080", "http://example.com", "http://localhost.example.com", "http://0.0.0.0:8080",
-        "http://user:password@127.0.0.1", "http://127.0.0.1?token=a", "http://127.0.0.1#fragment"] {
-        assert!(SyncConnection::for_development(endpoint, "test-token").is_err(), "{endpoint}");
+    for endpoint in ["ftp://sync.example.test", "http://user:password@sync.example.test",
+        "http://sync.example.test?token=a", "http://sync.example.test#fragment"] {
+        assert!(SyncConnection::for_self_hosted(endpoint, "test-token").is_err(), "{endpoint}");
     }
-    let connection = SyncConnection::for_development("https://example.test/base", "test-token").unwrap();
+    let connection = SyncConnection::for_self_hosted("https://example.test/base", "test-token").unwrap();
     assert_eq!(connection.request_url("sync/limits").unwrap(), "https://example.test/base/sync/limits");
 }

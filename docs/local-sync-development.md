@@ -1,6 +1,6 @@
 # 自建版配置与本机联调
 
-本机调试使用 `http://127.0.0.1:8080`。正式安装包通过 HTTPS 连接 Nginx，由 Nginx 转发到 Spring Boot 的 HTTP 端口。 [服务端仓库](https://gitee.com/ygz123/clip-pal-sync)
+自建版支持 HTTP 和 HTTPS。本机调试可用 `http://127.0.0.1:8080`，跨设备联调可填写服务所在设备的局域网地址。使用 Nginx 提供 HTTPS 时，由 Nginx 转发到 Spring Boot 的 HTTP 端口。 [服务端仓库](https://gitee.com/ygz123/clip-pal-sync)
 
 ## 启动服务端
 
@@ -16,7 +16,7 @@
 | 字段 | 本机设置 |
 | --- | --- |
 | `enabled` | `true` |
-| `domain` | `"http://127.0.0.1:8080"` |
+| `domain` | 同步服务地址，例如 `"http://127.0.0.1:8080"` 或 `"http://192.168.1.13:8080"` |
 | `deployment_token` | 与服务端 `clip-pal.security.deployment-token` 相同 |
 
 沿用现有数据时，保留客户端的 `app_secret.secret_key`，服务端填写解混淆后的值，Base64 解码后应为 32 字节。全新部署可运行下面两条命令，分别生成部署令牌和内容密钥。第二条避开客户端会替换的字符，生成结果可直接填入客户端的 `app_secret.secret_key` 和服务端的 `clip-pal.sync.content-key`。

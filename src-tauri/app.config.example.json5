@@ -9,7 +9,7 @@
   cloud_sync: {
     // 配好服务地址和令牌后设为 true。
     enabled: false,
-    // 正式部署填写 HTTPS 地址。本机调试可用 http://127.0.0.1:8080。
+    // 自建服务支持 HTTP 和 HTTPS，例如 http://127.0.0.1:8080 或局域网服务地址。
     domain: "https://clipboard.example.com",
     // 填写自建服务端生成的部署令牌。
     deployment_token: "REPLACE_WITH_A_RANDOM_DEPLOYMENT_TOKEN"

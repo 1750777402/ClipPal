@@ -31,7 +31,7 @@ cargo install tauri-cli --version 2.9.4 --locked
 
 首次构建时，把 `src-tauri/app.config.example.json5` 复制为同目录的 `app.config.json5`。全新的单机版可使用样例值。已有历史时，沿用原来的 `app_secret.secret_key`。
 
-自建版还需填写服务地址、部署令牌和内容密钥。正式安装包的同步地址使用 HTTPS，本机调试可用 `http://127.0.0.1:8080`。 [自建版配置与联调](docs/local-sync-development.md)
+自建版还需填写服务地址、部署令牌和内容密钥。同步地址支持 HTTP 和 HTTPS，本机调试可用 `http://127.0.0.1:8080`，跨设备联调可填写服务所在设备的局域网地址。 [自建版配置与联调](docs/local-sync-development.md)
 
 ### 3. 构建和安装
 
