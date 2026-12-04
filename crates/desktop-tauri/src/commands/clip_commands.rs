@@ -108,14 +108,14 @@ pub async fn set_pinned(
 }
 
 #[tauri::command]
-/// 删除本机记录。启用部署能力的自建包同时登记同步删除。
+/// 删除本机记录。自建版由同步上下文按开关状态决定是否登记云端删除。
 pub async fn del_record(
     state: tauri::State<'_, Arc<AppContext>>,
     param: ClipRecordIdParam,
 ) -> Result<CommandResponse<String>, String> {
     #[cfg(all(feature = "sync", not(feature = "commercial-extension")))]
     if crate::sync::runtime::enabled() {
-        return Ok(command_result(state.sync().delete_everywhere(param.record_id).await));
+        return Ok(command_result(state.sync().delete_record(param.record_id).await));
     }
     let service = ClipRecordService::from_context(state.inner().as_ref());
     Ok(command_result(service.delete_record(param.record_id).await))

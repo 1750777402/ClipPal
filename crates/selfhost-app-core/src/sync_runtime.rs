@@ -209,16 +209,15 @@ impl SyncContext {
         Ok(saved)
     }
 
-    /// 删除本机记录并登记同步动作。暂停时只写入本机，恢复后按原顺序发送。
-    pub async fn delete_everywhere(&self, id: String) -> AppResult<String> {
-        let running = self.running.lock().await;
-        if running.is_none() {
-            self.auth.connection().await.map_err(AppError::Config)?;
-            sync_store::initialize(self.local.db()).await?;
-        }
+    /// 和采集一样，只有同步已启用且本机队列已就绪时才登记动作。
+    pub async fn delete_record(&self, id: String) -> AppResult<String> {
+        let service = ClipRecordService::new(&self.local);
         let active = self.active.lock().await;
-        let result = ClipRecordService::new(&self.local).delete_record_with(id, Some(&Enqueue::Delete)).await?;
-        if let Some(triggers) = active.as_ref().and_then(|state| state.triggers.as_ref()) {
+        let Some(active) = active.as_ref() else {
+            return service.delete_record(id).await;
+        };
+        let result = service.delete_record_with(id, Some(&Enqueue::Delete)).await?;
+        if let Some(triggers) = &active.triggers {
             triggers.request_upload();
         }
         Ok(result)

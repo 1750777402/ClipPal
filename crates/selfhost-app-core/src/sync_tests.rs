@@ -294,7 +294,7 @@ async fn offline_restart_keeps_order_and_retries_with_the_same_operation_ids() {
     server.wake();
     let a = open(&db_a).await;
     start(&a, server.clone()).await;
-    a.sync().delete_everywhere(original.id.to_string()).await.unwrap();
+    a.sync().delete_record(original.id.to_string()).await.unwrap();
     capture(&a, "123").await;
     let pending = store(&a).pending().await.unwrap();
     assert!(matches!(pending[0].action, Action::Delete));
@@ -325,6 +325,42 @@ async fn offline_restart_keeps_order_and_retries_with_the_same_operation_ids() {
     b.sync().disable().await;
 }
 
+/// 手动关闭同步后删除只影响本机，重新开启时继续正常上传新的记录。
+#[tokio::test]
+async fn deletion_while_disabled_stays_local_after_reenabling_sync() {
+    let path_a = tempfile::tempdir().unwrap();
+    let path_b = tempfile::tempdir().unwrap();
+    let server = FakeServer::new();
+    let a = open(&path_a.path().join("test.db")).await;
+    let b = open(&path_b.path().join("test.db")).await;
+    let record = capture(&a, "delete locally").await;
+
+    start(&a, server.clone()).await;
+    start(&b, server.clone()).await;
+    eventually(async || store(&a).cursor().await.unwrap() == 1
+        && store(&b).cursor().await.unwrap() == 1
+        && store(&a).pending().await.unwrap().is_empty()).await;
+
+    a.sync().disable().await;
+    a.sync().delete_record(record.id.to_string()).await.unwrap();
+    assert!(a.local().repositories().clip_records().find_by_id(record.id).await.unwrap().is_none());
+    assert!(store(&a).pending().await.unwrap().is_empty());
+
+    start(&a, server.clone()).await;
+    eventually(async || !a.sync().status().await.waiting_for_limits).await;
+    let next = capture(&a, "copy after enabling").await;
+    eventually(async || b.local().repositories().clip_records()
+        .find_by_content_key(&next.content_key).await.unwrap().is_some()).await;
+    assert!(b.local().repositories().clip_records()
+        .find_by_content_key(&record.content_key).await.unwrap().is_some());
+    assert!(a.local().repositories().clip_records()
+        .find_by_content_key(&record.content_key).await.unwrap().is_none());
+    assert!(server.state.lock().unwrap().committed.iter()
+        .all(|operation| matches!(operation.action, Action::Upsert { .. })));
+    a.sync().disable().await;
+    b.sync().disable().await;
+}
+
 /// 本机删除和云端回放都不能清除待确认动作。重启重试时，云端只提交一次。
 #[tokio::test]
 async fn offline_delete_survives_restart_and_lost_acknowledgement() {
@@ -344,7 +380,7 @@ async fn offline_delete_survives_restart_and_lost_acknowledgement() {
 
     server.online.store(false, SeqCst);
     server.wake();
-    a.sync().delete_everywhere(record.id.to_string()).await.unwrap();
+    a.sync().delete_record(record.id.to_string()).await.unwrap();
     assert_eq!(a.local().repositories().clip_records().count().await.unwrap(), 0);
     assert_eq!(b.local().repositories().clip_records().count().await.unwrap(), 1);
     let pending = store(&a).pending().await.unwrap();
@@ -505,7 +541,7 @@ async fn an_enqueue_failure_rolls_back_local_changes_and_local_delete_removes_pe
         vec![],
     ).await.unwrap();
     assert!(app.capture(CaptureInput::Text("must roll back"), &encode).await.is_err());
-    assert!(app.sync().delete_everywhere(record.id.to_string()).await.is_err());
+    assert!(app.sync().delete_record(record.id.to_string()).await.is_err());
     assert_eq!(app.local().repositories().clip_records().count().await.unwrap(), 1);
     assert!(app.local().repositories().clip_records().find_by_id(record.id)
         .await.unwrap().is_some());
@@ -597,11 +633,13 @@ async fn file_attachment_retries_from_managed_backup() {
         assert_eq!(state.upload_attempts.len(), 2);
         assert_eq!(state.upload_attempts[0], state.upload_attempts[1]);
     }
-    a.sync().disable().await;
-    a.sync().delete_everywhere(record.id.to_string()).await.unwrap();
+    server.online.store(false, SeqCst);
+    a.sync().delete_record(record.id.to_string()).await.unwrap();
     assert!(a.local().repositories().clip_records()
         .find_by_content_key(&record.content_key).await.unwrap().is_none());
     assert!(matches!(store(&a).pending().await.unwrap()[0].action, Action::Delete));
+    a.sync().disable().await;
+    server.online.store(true, SeqCst);
     start(&a, server.clone()).await;
     eventually(async || b.local().repositories().clip_records()
         .find_by_content_key(&record.content_key).await.unwrap().is_none()).await;
@@ -674,7 +712,7 @@ async fn missing_backup_does_not_block_later_actions() {
     let paths = vec![source.to_string_lossy().into_owned()];
     let file = app.capture(CaptureInput::Files(Some(&paths)), &encode).await.unwrap().unwrap();
     // 本机历史删除会回收副本，跨端删除仍按内容键登记。
-    app.sync().delete_everywhere(file.id.to_string()).await.unwrap();
+    app.sync().delete_record(file.id.to_string()).await.unwrap();
     let another_source = dir.path().join("another.txt");
     std::fs::write(&another_source, b"missing on disk").unwrap();
     let paths = vec![another_source.to_string_lossy().into_owned()];
