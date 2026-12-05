@@ -168,6 +168,25 @@ impl ClipboardMonitor {
     }
 }
 
+/// 表格复制可能附带位图预览。优先保留已有的单元格文本，普通图片附带的说明仍走图片分支。
+fn prefer_spreadsheet_text(text: &str, formats: impl FnOnce() -> Vec<String>) -> bool {
+    !text.trim().is_empty()
+        && (text.contains('\t') || formats().iter().any(|format| {
+            matches!(format.to_ascii_lowercase().as_str(),
+                "public.utf8-tab-separated-values-text" | "biff5" | "biff8" | "biff12" | "xml spreadsheet")
+        }))
+}
+
+/// 沿用普通文本记录，让前端按统一规则识别 TSV 等展示格式。
+fn text_event(text: String) -> ClipboardEvent {
+    ClipboardEvent {
+        r#type: ClipType::Text,
+        content: text,
+        file: None,
+        file_path_vec: None,
+    }
+}
+
 impl ClipboardHandler for ClipboardMonitor {
     fn on_clipboard_change(&mut self) {
         let clipboard_context = match self.clipboard.lock() {
@@ -192,9 +211,20 @@ impl ClipboardHandler for ClipboardMonitor {
                     });
                 }
             }
+            let text = if clipboard_context.has(ContentFormat::Text) {
+                clipboard_context.get_text().ok()
+            } else {
+                None
+            };
+
             // 再判断是不是图片   不管clipboard_context.get_image()得到的是什么类型的图片，统一使用image.to_png()转为png格式
             // 其实大多数情况是针对截图软件的截图功能，截图软件截取的图片是没有形成实际的图片文件的，只有图片二进制数据
             if clipboard_context.has(ContentFormat::Image) {
+                if text.as_deref().is_some_and(|text| prefer_spreadsheet_text(text, || {
+                    clipboard_context.available_formats().unwrap_or_default()
+                })) {
+                    return text.map(text_event);
+                }
                 let img_context = clipboard_context.get_image().map_err(|err| err.to_string());
                 if let Ok(image) = img_context {
                     if let Ok(png) = image.to_png() {
@@ -205,7 +235,6 @@ impl ClipboardHandler for ClipboardMonitor {
                             file_path_vec: None,
                         });
                     }
-                    return None;
                 }
             }
             // 文件类型的就判断完了
@@ -237,18 +266,7 @@ impl ClipboardHandler for ClipboardMonitor {
             //     }
             // }
             // 最后判断是不是普通文本
-            if clipboard_context.has(ContentFormat::Text) {
-                let text_context = clipboard_context.get_text().map_err(|err| err.to_string());
-                if let Ok(text) = text_context {
-                    return Some(ClipboardEvent {
-                        r#type: ClipType::Text,
-                        content: text,
-                        file: None,
-                        file_path_vec: None,
-                    });
-                }
-            }
-            None
+            text.map(text_event)
         })();
         // 剪贴板内容替换后才释放旧临时文件，当前文件不会因固定超时而失效。
         if let Ok(mut retained) = self.retained_files.lock() {
@@ -267,6 +285,16 @@ impl ClipboardHandler for ClipboardMonitor {
 mod native_tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// 双格式采集只在有表格特征时提升文本优先级。
+    #[test]
+    fn spreadsheet_text_takes_priority_over_image_preview() {
+        assert!(prefer_spreadsheet_text("名称\t数量\r\n铅笔\t3", Vec::new));
+        assert!(prefer_spreadsheet_text("单个单元格", || vec!["Biff8".into()]));
+        assert!(prefer_spreadsheet_text("单个单元格", || vec!["public.utf8-tab-separated-values-text".into()]));
+        assert!(!prefer_spreadsheet_text("图片说明", || vec!["public.html".into()]));
+        assert!(!prefer_spreadsheet_text("\t\r\n", || vec!["Biff8".into()]));
+    }
 
     struct RestoreClipboard {
         clipboard: Arc<Mutex<ClipboardRsContext>>,
@@ -323,6 +351,18 @@ mod native_tests {
         let event = events.recv_blocking().unwrap();
         assert!(matches!(event.r#type, ClipType::Text));
         assert_eq!(event.content, "ClipPal 本地文本🙂");
+
+        let sheet = "字段\t值\r\n编号\t001";
+        let preview = RustImageData::from_bytes(png.get_ref()).unwrap();
+        clipboard.clipboard.lock().unwrap().set(vec![
+            ClipboardContent::Text(sheet.into()), ClipboardContent::Image(preview),
+        ]).unwrap();
+        assert!(clipboard.clipboard.lock().unwrap().has(ContentFormat::Image));
+        monitor.on_clipboard_change();
+        let event = events.recv_blocking().unwrap();
+        assert!(matches!(event.r#type, ClipType::Text));
+        assert_eq!(event.content, sheet);
+
         clipboard.write_image_binary(png.into_inner()).unwrap();
         monitor.on_clipboard_change();
         let event = events.recv_blocking().unwrap();
