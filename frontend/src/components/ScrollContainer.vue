@@ -83,9 +83,10 @@
 <script setup lang="ts">
 // 主列表负责搜索、分页和虚拟滚动，卡片负责单条记录的展示与操作。
 import { listen } from '@tauri-apps/api/event';
-import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue';
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent, provide } from 'vue';
 import SettingsDialog from './SettingsDialog.vue';
 import ClipCard from './ClipCard.vue';
+import { recordClockKey } from './ClipRecordTime.vue';
 import { useWindowAdaptive } from '../utils/responsive';
 import { clipApi, isSuccess } from '../utils/api';
 import { createDebouncedFunction } from '../utils/memoryManager';
@@ -108,6 +109,23 @@ let busy = false;
 let appliedSearch: string | null = null;
 let refreshRequested = false;
 let stopped = false;
+
+// 同一个列表共用一个本机时钟。窗口恢复可见时立即重新计算相对时间。
+const recordClock = shallowRef(Date.now());
+provide(recordClockKey, recordClock);
+let clockTimer: number | undefined;
+
+function refreshRecordClock() {
+  recordClock.value = Date.now();
+}
+
+function updateClockVisibility() {
+  window.clearInterval(clockTimer);
+  clockTimer = undefined;
+  if (document.hidden) return;
+  refreshRecordClock();
+  clockTimer = window.setInterval(refreshRecordClock, 1_000);
+}
 
 // 自建版统一读取可见卡片的状态。下载中的新附件在列表里临时占一张卡片。
 const SyncCardPolling = import.meta.env.VITE_EDITION === 'local'
@@ -369,6 +387,10 @@ const handleDel = (record: ClipRecord) => queueRecordChanges({ upserted_ids: [],
 let eventUnlisteners: Array<() => void> = [];
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', updateClockVisibility);
+  window.addEventListener('focus', refreshRecordClock);
+  updateClockVisibility();
+
   // 先订阅变更，再读首屏，防止首屏查询期间漏掉已提交记录。
   const listeners = await Promise.allSettled([
     listen<RecordChanges>('clip_record_change', ({ payload }) => queueRecordChanges(payload)),
@@ -388,6 +410,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   stopped = true;
+  document.removeEventListener('visibilitychange', updateClockVisibility);
+  window.removeEventListener('focus', refreshRecordClock);
+  window.clearInterval(clockTimer);
   searchDebounced.cancel();
   eventUnlisteners.forEach(unlisten => unlisten());
   eventUnlisteners = [];

@@ -4,12 +4,14 @@
         <div class="card-header">
             <div class="card-left">
                 <div class="card-type">
-                    <i class="iconfont" :class="getTypeIcon" :title="getTypeTitle"></i>
+                    <i v-if="folderOnly" class="folder-icon" aria-hidden="true"></i>
+                    <i v-else-if="videoOnly" class="video-icon" aria-hidden="true"></i>
+                    <i v-else class="iconfont" :class="getTypeIcon" aria-hidden="true"></i>
                     <span class="type-text">{{ getTypeTitle }}</span>
                 </div>
                 <span v-if="syncLabel" class="sync-dot" :data-status="syncStatus ?? 'skipped'"
                     role="img" :aria-label="syncLabel" :title="syncLabel"></span>
-                <span v-if="!record.download_name" class="time-text">{{ formatTime(record.created) }}</span>
+                <ClipRecordTime v-if="!record.download_name" class="time-text" :timestamp="record.created" />
             </div>
             <div v-if="!record.download_name" class="card-actions" @click.stop @dblclick.stop>
                 <!-- 图片预览按钮 - 排在最前面 -->
@@ -82,26 +84,31 @@
             <template v-else-if="record.type === 'File'">
                 <div class="file-content">
                     <div class="file-list">
-                        <div v-for="(file, index) in fileList" :key="index" class="file-item">
-                            <div class="file-icon-wrapper">
-                                <i class="iconfont icon-file"></i>
+                        <div v-for="(file, index) in fileList" :key="file.resource_id ?? index"
+                            class="file-item" :data-tone="file.tone">
+                            <div class="file-icon-wrapper" aria-hidden="true">
+                                <i v-if="file.isFolder" class="folder-icon"></i>
+                                <i v-else-if="file.icon === 'video-icon'" class="video-icon"></i>
+                                <i v-else class="iconfont" :class="file.icon"></i>
                             </div>
                             <div class="file-info">
-                                <span class="file-name" :title="file.path">{{ getFileName(file.path) }}</span>
+                                <span class="file-name" :title="file.path">{{ file.path }}</span>
                                 <span class="file-meta">
-                                    {{ formatFileSize(file.size) }} · {{ file.type || getFileType(file.path) }}
-                                    <span v-if="file.size === -1" class="file-status file-missing">（文件不存在）</span>
-                                    <span v-else-if="file.size === -2" class="file-status file-error">（无法读取）</span>
+                                    <span class="file-format" :title="file.label">{{ file.label }}</span>
+                                    <span v-if="file.size === -1" class="file-status file-missing">资源不存在</span>
+                                    <span v-else-if="file.size === -2" class="file-status file-error">无法读取</span>
+                                    <span v-else-if="!file.isFolder && file.size !== undefined">{{ formatFileSize(file.size) }}</span>
                                 </span>
                             </div>
-                            <button v-if="fileList.length > 1" class="single-copy-btn" @click.stop="handleCopySingleFile(file.resource_id)"
-                                    title="仅复制此文件">
-                                仅复制此文件
+                            <button v-if="fileList.length > 1 && file.resource_id" class="single-copy-btn"
+                                @click.stop="handleCopySingleFile(file.resource_id)" @dblclick.stop
+                                :title="file.isFolder ? '仅复制此文件夹' : '仅复制此文件'">
+                                {{ file.isFolder ? '仅复制此文件夹' : '仅复制此文件' }}
                             </button>
                         </div>
                     </div>
                     <div class="file-count" v-if="fileList.length > 1">
-                        共 {{ fileList.length }} 个文件
+                        {{ fileCountLabel }}
                     </div>
                 </div>
             </template>
@@ -182,14 +189,13 @@
 <script setup lang="ts">
 // 单条历史记录卡片。列表先展示轻量数据，图片和长文本按需加载。
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue';
-import { formatDistanceToNow } from 'date-fns';
-import { zhCN } from 'date-fns/locale';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import ClipRecordTime from './ClipRecordTime.vue';
 import SmartContentDisplay from './SmartContentDisplay.vue';
 import { apiInvoke, clipApi, settingsApi, isSuccess } from '../utils/api';
 
 // 导入全局类型
-import type { CardSyncStatus, ClipRecord } from '../types/global';
+import type { CardSyncStatus, ClipRecord, FileInfo } from '../types/global';
 
 // 组件 props 定义
 
@@ -371,14 +377,6 @@ const handleCopySingleFile = async (resourceId: string) => {
     // 错误处理由全局错误处理器自动处理
 };
 
-/** 把后端毫秒时间转成“几分钟前”等本地化展示文案。 */
-const formatTime = (timestamp: number) => {
-    return formatDistanceToNow(new Date(timestamp), {
-        addSuffix: true,
-        locale: zhCN
-    });
-};
-
 /** 只格式化展示大小；负数表示后端未找到资源或无法读取元数据。 */
 const formatFileSize = (bytes: number) => {
     if (bytes === -1) return '未知'; // 文件不存在
@@ -390,32 +388,73 @@ const formatFileSize = (bytes: number) => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 };
 
-/** 根据显示名扩展名选择类型文案，不参与后端内容识别和去重。 */
-const getFileType = (filename: string) => {
-    const ext = filename.split('.').pop()?.toLowerCase() || '';
-    const typeMap: Record<string, string> = {
-        'pdf': 'PDF文档',
-        'doc': 'Word文档',
-        'docx': 'Word文档',
-        'xls': 'Excel表格',
-        'xlsx': 'Excel表格',
-        'ppt': 'PPT演示',
-        'pptx': 'PPT演示',
-        'txt': '文本文件',
-        'zip': '压缩文件',
-        'rar': '压缩文件',
-        '7z': '压缩文件',
-        'jpg': '图片',
-        'jpeg': '图片',
-        'png': '图片',
-        'gif': '图片',
-        'mp3': '音频',
-        'mp4': '视频',
-        'mov': '视频',
-        'avi': '视频'
+// 按常见扩展名选择卡片标签和配色。分类只用于展示。
+const fileFormats = [
+    { label: '文档', tone: 'document', icon: 'icon-text', extensions: 'pdf doc docx wps odt rtf pages' },
+    { label: '表格', tone: 'spreadsheet', icon: 'icon-file', extensions: 'xls xlsx xlsm xlsb et ods csv tsv numbers' },
+    { label: '演示文稿', tone: 'document', icon: 'icon-file', extensions: 'ppt pptx dps odp key' },
+    { label: '压缩包', tone: 'neutral', icon: 'icon-file', extensions: 'zip rar 7z tar gz bz2 xz tgz' },
+    { label: '图片', tone: 'media', icon: 'icon-image', extensions: 'jpg jpeg png gif webp svg bmp ico tiff tif heic heif avif' },
+    { label: '音频', tone: 'media', icon: 'icon-file', extensions: 'mp3 wav m4a aac ogg flac opus wma' },
+    { label: '视频', tone: 'media', icon: 'video-icon', extensions: 'mp4 mov mkv avi webm m4v wmv flv mpeg mpg 3gp m2ts mts' },
+    { label: '文本', tone: 'neutral', icon: 'icon-text', extensions: 'txt md log' },
+    { label: '代码或配置', tone: 'neutral', icon: 'icon-text', extensions: 'js ts jsx tsx vue html css py rs java sh ps1 json xml yaml yml toml ini diff patch' },
+];
+const formatByExtension = new Map(fileFormats.flatMap(format =>
+    format.extensions.split(' ').map(extension => [extension, format] as const)
+));
+
+type DisplayFile = Pick<FileInfo, 'path'> & Partial<Pick<FileInfo, 'resource_id' | 'size' | 'type'>>;
+
+/** 优先使用后端的资源类型。旧记录只有名称时，仍可展示文件名和后缀。 */
+const describeFile = (file: DisplayFile) => {
+    if (file.type === 'directory') {
+        return { ...file, isFolder: true, label: '文件夹', tone: 'folder', icon: '' };
+    }
+
+    const lastDot = file.path.lastIndexOf('.');
+    const extension = file.type && file.type !== 'unknown'
+        ? file.type.toLowerCase()
+        : lastDot > 0 ? file.path.slice(lastDot + 1).toLowerCase() : '';
+    const format = formatByExtension.get(extension);
+    const label = format?.label ?? '文件';
+    return {
+        ...file,
+        isFolder: false,
+        label: extension ? `${label} · ${extension.toUpperCase()}` : label,
+        tone: format?.tone ?? 'neutral',
+        icon: format?.icon ?? 'icon-file',
     };
-    return typeMap[ext] || '文件';
 };
+
+const fileList = computed(() => {
+    if (props.record.type !== 'File') return [];
+    if (props.record.file_info?.length) return props.record.file_info.map(describeFile);
+
+    try {
+        const names: unknown = JSON.parse(props.record.content);
+        return Array.isArray(names)
+            ? names.filter((name): name is string => typeof name === 'string').map(path => describeFile({ path }))
+            : [];
+    } catch {
+        return [];
+    }
+});
+
+const folderCount = computed(() => fileList.value.filter(file => file.isFolder).length);
+const folderOnly = computed(() => folderCount.value > 0 && folderCount.value === fileList.value.length);
+const videoOnly = computed(() => {
+    if (props.record.type !== 'File') return false;
+    if (props.record.download_name) return describeFile({ path: props.record.download_name }).icon === 'video-icon';
+    return fileList.value.length > 0 && fileList.value.every(file => file.icon === 'video-icon');
+});
+const fileCountLabel = computed(() => {
+    const fileCount = fileList.value.length - folderCount.value;
+    const parts: string[] = [];
+    if (fileCount) parts.push(`${fileCount} 个文件`);
+    if (folderCount.value) parts.push(`${folderCount.value} 个文件夹`);
+    return parts.join(' · ');
+});
 
 /** 为合法 JSON 增加展示缩进；无法解析时保留原文。 */
 const formatJSON = (json: string) => {
@@ -451,7 +490,9 @@ const getTypeTitle = computed(() => {
         case 'Image':
             return '图片';
         case 'File':
-            return '文件';
+            if (folderOnly.value) return '文件夹';
+            if (videoOnly.value) return '视频';
+            return folderCount.value ? '文件与文件夹' : '文件';
         case 'JSON':
             return 'JSON数据';
         case 'Code':
@@ -459,18 +500,6 @@ const getTypeTitle = computed(() => {
         default:
             return '其他内容';
     }
-});
-
-/** 优先使用后端结构化附件信息，旧展示内容的解析失败则显示空列表。 */
-const fileList = computed(() => {
-    if (props.record.type === 'File') {
-        try {
-            return props.record.file_info || JSON.parse(props.record.content);
-        } catch {
-            return [];
-        }
-    }
-    return [];
 });
 
 /** 仅提交记录 ID；保存位置选择与实际磁盘写入由后端完成。 */
@@ -550,11 +579,6 @@ const handlePin = async () => {
     const newPinnedFlag = !props.record.pinned_flag ? 1 : 0;
     const response = await clipApi.setPinned(props.record.id, newPinnedFlag);
     if (isSuccess(response)) emit('pin', props.record);
-};
-
-/** 提取展示用文件名，同时兼容 Windows 和 Unix 路径分隔符。 */
-const getFileName = (filePath: string) => {
-    return filePath.split(/[\\/]/).pop() || filePath;
 };
 
 // 图片加载状态与本地资源一致，不依赖远端下载状态。
@@ -1246,6 +1270,8 @@ onUnmounted(() => {
 }
 
 .file-item {
+    --file-accent: #475569;
+    --file-tint: rgba(71, 85, 105, 0.09);
     display: flex;
     align-items: center;
     gap: 12px;
@@ -1264,18 +1290,84 @@ onUnmounted(() => {
 }
 
 .file-icon-wrapper {
+    color: var(--file-accent);
     width: 36px;
     height: 36px;
     border-radius: 8px;
-    background: rgba(44, 122, 123, 0.1);
+    background: var(--file-tint);
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    font-size: 18px;
 }
 
-.file-icon-wrapper i {
-    color: var(--primary-color, #2c7a7b);
+.file-icon-wrapper .iconfont {
+    font-size: 17px;
+}
+
+.folder-icon {
+    position: relative;
+    display: inline-block;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    width: 1.12em;
+    height: 0.75em;
+    margin-top: 0.2em;
+    border: 1.5px solid currentColor;
+    border-radius: 0.15em;
+}
+
+.folder-icon::before {
+    position: absolute;
+    content: '';
+    width: 0.42em;
+    height: 0.22em;
+    left: -1.5px;
+    bottom: 100%;
+    border: 1.5px solid currentColor;
+    border-bottom: 0;
+    border-radius: 0.12em 0.12em 0 0;
+}
+
+/* 播放窗口和三角形共用文字颜色，卡片标题和附件行可直接复用。 */
+.video-icon {
+    box-sizing: border-box;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 1.22em;
+    height: 0.88em;
+    border: 1.5px solid currentColor;
+    border-radius: 0.16em;
+}
+
+.video-icon::before {
+    content: '';
+    margin-left: 0.08em;
+    border-block: 0.21em solid transparent;
+    border-left: 0.34em solid currentColor;
+}
+
+.file-item[data-tone="folder"] {
+    --file-accent: #8a561c;
+    --file-tint: rgba(182, 117, 37, 0.12);
+}
+
+.file-item[data-tone="document"] {
+    --file-accent: #375e91;
+    --file-tint: rgba(70, 112, 168, 0.1);
+}
+
+.file-item[data-tone="spreadsheet"] {
+    --file-accent: #25664f;
+    --file-tint: rgba(43, 126, 92, 0.1);
+}
+
+.file-item[data-tone="media"] {
+    --file-accent: #66518f;
+    --file-tint: rgba(111, 88, 153, 0.1);
 }
 
 .file-info {
@@ -1296,14 +1388,31 @@ onUnmounted(() => {
 }
 
 .file-meta {
-    font-size: 11px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 6px;
+    font-size: 12px;
     color: var(--text-secondary, #64748b);
+}
+
+.file-format {
+    box-sizing: border-box;
+    max-width: 100%;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--file-tint);
+    color: var(--file-accent);
+    font-weight: 600;
+    line-height: 1.4;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 .file-status {
     font-size: 10px;
     font-weight: 500;
-    margin-left: 4px;
     padding: 1px 4px;
     border-radius: 3px;
 }
@@ -1316,11 +1425,6 @@ onUnmounted(() => {
 .file-error {
     color: #d69e2e;
     background: rgba(214, 158, 46, 0.1);
-}
-
-.file-oversized {
-    color: #dd6b20;
-    background: rgba(221, 107, 32, 0.1);
 }
 
 .file-count {
@@ -1718,6 +1822,7 @@ onUnmounted(() => {
   .file-icon-wrapper {
     width: 28px;
     height: 28px;
+    font-size: 16px;
   }
   
   .file-name {
@@ -1725,7 +1830,7 @@ onUnmounted(() => {
   }
   
   .file-meta {
-    font-size: 10px;
+    font-size: 11px;
   }
   
   .single-copy-btn {
@@ -1879,6 +1984,31 @@ onUnmounted(() => {
 
 /* 暗色模式下的响应式优化 */
 @media (prefers-color-scheme: dark) {
+  .file-item {
+    --item-bg: #3a3a3a;
+    --item-hover-bg: #404040;
+    --border-color: #4a4a4a;
+    --border-hover-color: #5a5a5a;
+    --file-accent: #cbd5e1;
+    --file-tint: rgba(203, 213, 225, 0.1);
+  }
+
+  .file-item[data-tone="folder"] {
+    --file-accent: #e7bc83;
+  }
+
+  .file-item[data-tone="document"] {
+    --file-accent: #abc7ed;
+  }
+
+  .file-item[data-tone="spreadsheet"] {
+    --file-accent: #9fd2b8;
+  }
+
+  .file-item[data-tone="media"] {
+    --file-accent: #cbb8e9;
+  }
+
   /* 暗色模式下的悬停效果 */
   .clip-card:hover {
     box-shadow: 0 8px 25px rgba(78, 154, 154, 0.15), 0 3px 10px rgba(0, 0, 0, 0.4);
@@ -1896,12 +2026,6 @@ onUnmounted(() => {
     .clip-card {
       --card-bg: #2d2d2d;
       --border-color: #3d3d3d;
-    }
-    
-    .file-item {
-      --item-bg: #3a3a3a;
-      --item-hover-bg: #404040;
-      --border-color: #4a4a4a;
     }
     
     .json-content,
