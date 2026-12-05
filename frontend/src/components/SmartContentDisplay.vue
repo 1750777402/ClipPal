@@ -1,13 +1,10 @@
 <template>
   <div class="smart-content-display">
     <!-- 内容类型指示器 -->
-    <div class="content-type-indicator" v-if="showTypeIndicator && contentType.type !== 'text'">
-      <div class="type-badge" :class="`type-${contentType.type}`">
-        <i class="type-icon" :class="getTypeIcon(contentType)"></i>
-        <span class="type-text">{{ getTypeDisplayName(contentType) }}</span>
-        <span class="confidence-text" v-if="contentType.confidence < 0.8">
-          {{ Math.round(contentType.confidence * 100) }}%
-        </span>
+    <div class="content-type-indicator" v-if="showTypeIndicator && detected.kind !== 'text'">
+      <div class="type-badge" :class="`type-${detected.kind}`">
+        <i class="type-icon" :class="getTypeIcon(detected.kind)"></i>
+        <span class="type-text">{{ getTypeDisplayName(detected.kind) }}</span>
       </div>
     </div>
 
@@ -21,71 +18,94 @@
     }" ref="contentArea" @scroll.passive="handleScroll">
       
       <!-- JSON 内容 -->
-      <div v-if="contentType.type === 'json'" class="json-content">
+      <div v-if="detected.kind === 'json'" class="json-content">
         <div class="content-header">
           <span class="content-label">JSON 数据</span>
           <button class="copy-btn" type="button" @click.stop="emit('copy')" @dblclick.stop title="仅复制">
             <i class="iconfont icon-copy"></i>
           </button>
         </div>
-        <pre class="formatted-code" v-bind="presentation.attributes"></pre>
+        <pre class="formatted-code" v-bind="presentation"></pre>
       </div>
 
       <!-- Markdown 内容 -->
-      <div v-else-if="contentType.type === 'markdown'" class="markdown-content">
+      <div v-else-if="detected.kind === 'markdown'" class="markdown-content">
         <div class="content-header">
           <span class="content-label">Markdown 文档</span>
           <div class="markdown-controls">
-            <button :class="{ active: markdownViewMode === 'preview' }" 
-                    @click="markdownViewMode = 'preview'" class="view-btn">预览</button>
-            <button :class="{ active: markdownViewMode === 'code' }" 
-                    @click="markdownViewMode = 'code'" class="view-btn">源码</button>
+            <button :class="{ active: markdownViewMode === 'preview' }"
+                    type="button" @click.stop="markdownViewMode = 'preview'" @dblclick.stop class="view-btn">预览</button>
+            <button :class="{ active: markdownViewMode === 'code' }"
+                    type="button" @click.stop="markdownViewMode = 'code'" @dblclick.stop class="view-btn">源码</button>
             <button class="copy-btn" type="button" @click.stop="emit('copy')" @dblclick.stop title="仅复制">
               <i class="iconfont icon-copy"></i>
             </button>
           </div>
         </div>
-        <div v-if="markdownViewMode === 'preview'" class="markdown-preview-content" v-bind="presentation.attributes"></div>
-        <pre v-else class="formatted-code" v-bind="presentation.attributes"></pre>
+        <div v-if="markdownViewMode === 'preview'" class="markdown-preview-content" v-bind="presentation"></div>
+        <pre v-else class="formatted-code" v-bind="presentation"></pre>
       </div>
 
       <!-- 代码内容 -->
-      <div v-else-if="contentType.type === 'code'" class="code-content">
+      <div v-else-if="detected.kind === 'code'" class="code-content">
         <div class="content-header">
-          <span class="content-label">代码片段</span>
+          <span class="content-label">{{ codeLabels[detected.language] ?? '代码片段' }}</span>
         </div>
-        <pre class="formatted-code" v-bind="presentation.attributes"></pre>
+        <pre class="formatted-code" v-bind="presentation"></pre>
+      </div>
+
+      <!-- TSV / CSV 内容 -->
+      <div v-else-if="detected.kind === 'table'" class="table-content">
+        <div class="content-header">
+          <span class="content-label">{{ detected.format }} 表格</span>
+        </div>
+        <div class="table-scroll">
+          <table :aria-label="detected.format + ' 表格'">
+            <tbody>
+              <tr v-for="(row, rowIndex) in detected.rows" :key="rowIndex">
+                <td v-for="(cell, columnIndex) in row" :key="columnIndex">{{ cell }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <!-- URL 内容 -->
-      <div v-else-if="contentType.type === 'url'" class="url-content">
+      <div v-else-if="detected.kind === 'url'" class="url-content">
         <div class="content-header">
           <span class="content-label">链接地址</span>
         </div>
         <div class="url-list">
-          <div v-for="(url, index) in presentation.links" :key="index" class="url-item">
+          <div v-for="(url, index) in detected.links" :key="index" class="url-item">
             <i class="iconfont icon-link"></i>
-            <a :href="url" target="_blank" rel="noopener noreferrer" class="url-link">{{ url }}</a>
+            <a :href="url.href" target="_blank" rel="noopener noreferrer" class="url-link" @dblclick.stop>{{ url.text }}</a>
           </div>
         </div>
       </div>
 
       <!-- 邮箱内容 -->
-      <div v-else-if="contentType.type === 'email'" class="email-content">
+      <div v-else-if="detected.kind === 'email'" class="email-content">
         <div class="content-header">
           <span class="content-label">邮箱地址</span>
         </div>
         <div class="email-list">
-          <div v-for="(email, index) in presentation.links" :key="index" class="email-item">
+          <div v-for="(email, index) in detected.links" :key="index" class="email-item">
             <i class="iconfont icon-mail"></i>
-            <a :href="`mailto:${email}`" class="email-link">{{ email }}</a>
+            <a :href="email.href" class="email-link" @dblclick.stop>{{ email.text }}</a>
           </div>
         </div>
       </div>
 
       <!-- 默认文本内容 -->
       <div v-else class="text-content">
-        <p class="text-preview" v-bind="presentation.attributes"></p>
+        <p v-if="detected.kind === 'text' && detected.segments" class="text-preview">
+          <template v-for="(segment, index) in detected.segments" :key="index">
+            <a v-if="segment.href" :href="segment.href" target="_blank" rel="noopener noreferrer"
+               class="inline-link" @dblclick.stop>{{ segment.text }}</a>
+            <template v-else>{{ segment.text }}</template>
+          </template>
+        </p>
+        <p v-else class="text-preview">{{ currentDisplayContent }}</p>
       </div>
     </div>
 
@@ -116,22 +136,28 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import hljs from 'highlight.js/lib/core';
-import { detectContentType, formatContent, type ContentType } from '../utils/contentDetector';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
-
-// 只引入必要的语言
+import { detectContent, renderMarkdown, type DetectedContent } from '../utils/contentDetector';
 import json from 'highlight.js/lib/languages/json';
 import sql from 'highlight.js/lib/languages/sql';
-import xml from 'highlight.js/lib/languages/xml'; // 用于HTML和XML
+import xml from 'highlight.js/lib/languages/xml';
 import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import python from 'highlight.js/lib/languages/python';
+import diff from 'highlight.js/lib/languages/diff';
+import yaml from 'highlight.js/lib/languages/yaml';
+import ini from 'highlight.js/lib/languages/ini';
 
-// 注册语言
 hljs.registerLanguage('json', json);
 hljs.registerLanguage('sql', sql);
-hljs.registerLanguage('html', xml);
 hljs.registerLanguage('xml', xml);
 hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('diff', diff);
+hljs.registerLanguage('yaml', yaml);
+hljs.registerLanguage('ini', ini);
+
+const codeLabels: Record<string, string> = { diff: 'Diff', yaml: 'YAML', toml: 'TOML' };
 
 interface Props {
   content: string;
@@ -168,82 +194,47 @@ const contentArea = ref<HTMLElement | null>(null);
 let progressiveFrame: number | null = null;
 let loadVersion = 0;
 
-// 分帧追加时先显示纯文本，等内容完整后再检测类型。
-const contentType = computed<ContentType>(() => {
-  if (isRenderingFullContent.value) return { type: 'text', confidence: 1 };
-  return detectContentType(currentDisplayContent.value).type;
-});
+// 列表截断预览和分帧中的内容可能只有半条链接或半段语法，先显示原文。
+const detected = computed(() => detectContent(
+  currentDisplayContent.value,
+  (!props.isTruncated || isExpanded.value) && !isRenderingFullContent.value,
+));
 
-// 只缓存当前格式的展示结果，收起时按预览重新计算，释放全文的派生内容。
-const presentation = computed<{
-  attributes?: { textContent: string } | { innerHTML: string };
-  links?: string[];
-}>(() => {
-  const content = currentDisplayContent.value;
-  const type = contentType.value;
-
-  if (type.type === 'json' || type.type === 'code') {
-    const formatted = formatContent(content, type);
-    // 跳过大型代码片段的语法高亮。
-    if (formatted.length <= 50 * 1024) {
+const presentation = computed(() => {
+  const result = detected.value;
+  const source = currentDisplayContent.value;
+  if (result.kind === 'json' || result.kind === 'code') {
+    const text = result.kind === 'json' ? result.source : source;
+    if (text.length <= 50 * 1024) {
       try {
-        const result = hljs.highlightAuto(formatted, ['javascript', 'json', 'html', 'css', 'sql']);
-        return { attributes: { innerHTML: result.value } };
+        return { innerHTML: hljs.highlight(text, { language: result.kind === 'json' ? 'json' : result.language }).value };
       } catch (error) {
         console.warn('语法高亮失败:', error);
       }
     }
-    return { attributes: { textContent: formatted } };
+    return { textContent: text };
   }
 
-  if (type.type === 'markdown' && markdownViewMode.value === 'preview') {
+  if (result.kind === 'markdown' && markdownViewMode.value === 'preview') {
     try {
-      const rendered = marked(content, {
-        breaks: true,
-        gfm: true,
-        async: false,
-      });
-      return { attributes: { innerHTML: DOMPurify.sanitize(rendered) } };
+      return { innerHTML: renderMarkdown(result.tokens) };
     } catch (error) {
-      console.warn('Markdown渲染失败:', error);
+      console.warn('Markdown 渲染失败:', error);
     }
   }
-
-  if (type.type === 'url') {
-    return { links: content.match(/https?:\/\/[^\s]+/gi) ?? [] };
-  }
-  if (type.type === 'email') {
-    return { links: content.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi) ?? [] };
-  }
-
-  return { attributes: { textContent: content } };
+  return { textContent: source };
 });
 
-// 获取类型图标
-const getTypeIcon = (type: ContentType) => {
-  const iconMap: Record<string, string> = {
-    json: 'icon-json',
-    markdown: 'icon-text',
-    code: 'icon-code',
-    url: 'icon-link',
-    email: 'icon-mail',
-    text: 'icon-text'
-  };
-  return iconMap[type.type] || 'icon-text';
-};
+type ContentKind = DetectedContent['kind'];
+const getTypeIcon = (kind: ContentKind) => ({
+  json: 'icon-json', markdown: 'icon-text', code: 'icon-code',
+  url: 'icon-link', email: 'icon-mail', text: 'icon-text', table: 'icon-text',
+})[kind];
 
-// 获取类型显示名称
-const getTypeDisplayName = (type: ContentType) => {
-  const nameMap: Record<string, string> = {
-    json: 'JSON',
-    markdown: 'Markdown',
-    code: '代码片段',
-    url: 'URL',
-    email: '邮箱',
-    text: '文本'
-  };
-  return nameMap[type.type] || '文本';
-};
+const getTypeDisplayName = (kind: ContentKind) => ({
+  json: 'JSON', markdown: 'Markdown', code: '代码片段',
+  url: 'URL', email: '邮箱', text: '文本', table: '表格',
+})[kind];
 
 // 取消下一帧，释放回调持有的原文。
 const cancelProgressiveRender = () => {
@@ -415,11 +406,6 @@ onBeforeUnmount(() => {
   border-color: #d8b4fe;
 }
 
-.confidence-text {
-  opacity: 0.7;
-  font-size: 10px;
-}
-
 /* 内容显示区域 */
 .content-display-area {
   position: relative;
@@ -499,6 +485,28 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 500;
   color: #64748b;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  padding: 8px 12px;
+}
+
+.table-scroll table {
+  border-collapse: collapse;
+  font-size: 13px;
+  color: var(--text-primary, #2d3748);
+}
+
+.table-scroll td {
+  border: 1px solid var(--border-color, #e2e8f0);
+  padding: 4px 8px;
+  min-width: 3em;
+  max-width: 20em;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .markdown-controls {
@@ -676,15 +684,21 @@ onBeforeUnmount(() => {
 }
 
 .url-link,
-.email-link {
+.email-link,
+.inline-link {
   color: #2563eb;
   text-decoration: none;
   word-break: break-all;
+}
+
+.url-link,
+.email-link {
   font-size: 13px;
 }
 
 .url-link:hover,
-.email-link:hover {
+.email-link:hover,
+.inline-link:hover {
   text-decoration: underline;
 }
 
