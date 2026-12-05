@@ -5,7 +5,7 @@
 ## 启动服务端
 
 1. 启动 MySQL 8，创建或选中 `clip_pal_sync`，执行服务端的 `sql/init.sql`。
-2. 首次配置时，将服务端的 `src/main/resources/application-dev.yml` 复制到服务端工程根目录，文件名仍为 `application-dev.yml`。在根目录的配置里填写 `spring.datasource`、`clip-pal.security.deployment-token` 和 `clip-pal.sync.content-key`。需要同步图片和文件时，在同一文件内启用并填写 `clip-pal.oss`。
+2. 直接编辑服务端的 `src/main/resources/application-dev.yml`，填写 `spring.datasource`、`clip-pal.security.deployment-token` 和 `clip-pal.sync.content-key`。需要同步图片和文件时，在同一文件内启用并填写 `clip-pal.oss`。
 3. 在 IDEA 中选择 JDK 21，工作目录设为服务端工程根目录，运行 `ClipPalSyncApplication` 的 `main`。也可在该目录执行 `./mvnw spring-boot:run`，Windows 使用 `.\mvnw.cmd spring-boot:run`。默认启用 `dev`。
 4. 用 Spring Boot 实际监听的地址和端口访问 `/actuator/health`，例如 `http://127.0.0.1:8080/actuator/health`，确认响应中的 `status` 为 `UP`。
 
