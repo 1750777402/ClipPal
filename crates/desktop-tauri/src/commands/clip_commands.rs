@@ -11,6 +11,7 @@ use {
     desktop_app_core::dto::ImagePathInfo,
     desktop_app_core::dto::PinnedClipRecordParam,
     desktop_app_core::dto::QueryParam,
+    desktop_app_core::dto::{RecordChangesQuery, RecordPage},
     crate::response::command_result,
     crate::response::CommandResponse,
     crate::core::application::ClipRecordService,
@@ -31,30 +32,49 @@ pub struct ClipRecordView {
 #[cfg(not(feature = "sync"))]
 pub type ClipRecordView = ClipRecordLiteDTO;
 
-#[tauri::command]
-/// 查询剪贴记录列表，将分页与搜索参数交给剪贴记录服务，并统一包装查询结果。
-pub async fn get_clip_records(
-    state: tauri::State<'_, Arc<AppContext>>,
-    param: QueryParam,
-) -> Result<CommandResponse<Vec<ClipRecordView>>, String> {
-    let service = ClipRecordService::from_context(state.inner().as_ref());
+/// 首次查询、翻页和局部查询共用同一套卡片视图。
+async fn record_view(context: &AppContext) -> impl Fn(&clip_core::domain::clip::ClipRecord, ClipRecordLiteDTO) -> ClipRecordView {
     #[cfg(feature = "sync")]
-    let result = {
+    {
         #[cfg(not(feature = "commercial-extension"))]
         let enabled = crate::sync::runtime::enabled();
         #[cfg(feature = "commercial-extension")]
-        let enabled = state.sync().status().await.enabled;
-        let limits = state.sync().limits().await;
-        service.query_clip_records_with(param, |record, dto| {
+        let enabled = context.sync().status().await.enabled;
+        let limits = context.sync().limits().await;
+        move |record, dto| {
             let text_bytes = dto.original_content_length.unwrap_or(dto.content.len());
             let reason = if enabled { selfhost_app_core::skip_reason(record, limits, text_bytes) } else { None };
             ClipRecordView { record: dto, sync_skip_reason: reason,
                 sync_content_key: enabled.then(|| record.content_key.clone()) }
-        }).await
-    };
+        }
+    }
     #[cfg(not(feature = "sync"))]
-    let result = service.query_clip_records(param).await;
-    Ok(command_result(result))
+    {
+        let _ = context;
+        |_, dto| dto
+    }
+}
+
+#[tauri::command]
+/// 首次查询或从上一次返回的游标继续读取。
+pub async fn get_clip_records(
+    state: tauri::State<'_, Arc<AppContext>>,
+    param: QueryParam,
+) -> Result<CommandResponse<RecordPage<ClipRecordView>>, String> {
+    let context = state.inner().as_ref();
+    let service = ClipRecordService::from_context(context);
+    Ok(command_result(service.query_clip_records_with(param, record_view(context).await).await))
+}
+
+#[tauri::command]
+/// 按变更 ID 查询当前卡片，沿用 Rust 的本地搜索规则。
+pub async fn get_changed_clip_records(
+    state: tauri::State<'_, Arc<AppContext>>,
+    param: RecordChangesQuery,
+) -> Result<CommandResponse<Vec<ClipRecordView>>, String> {
+    let context = state.inner().as_ref();
+    let service = ClipRecordService::from_context(context);
+    Ok(command_result(service.query_changed_records(param, record_view(context).await).await))
 }
 
 #[tauri::command]

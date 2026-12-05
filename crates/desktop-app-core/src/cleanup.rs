@@ -23,6 +23,7 @@ impl<'a> CleanupService<'a>{
         let max=self.local.with_settings(|settings|settings.max_records)?;
         // 仓储先在事务内删除并返回快照，磁盘清理不能发生在提交之前。
         let removed=self.local.repositories().clip_records().remove_overflow(max).await?;
+        let removed_ids = removed.iter().map(|record| record.id.to_string()).collect();
         for record in removed{
             // 一条索引清理失败不影响当前及其余已删除记录的缓存回收。
             if let Err(error)=self.local.search_engine().remove(&[record.id.to_string()]).await {
@@ -30,6 +31,7 @@ impl<'a> CleanupService<'a>{
             }
             delete_managed_resources(self.local,&record).await;
         }
+        self.local.notify_record_changes(crate::dto::RecordChanges { upserted_ids: vec![], removed_ids });
         Ok(())
     }
 }
@@ -96,7 +98,7 @@ mod tests {
         service.delete_record(saved[0].id.to_string()).await.unwrap(); // 重复删除幂等。
         assert!(!paths[0].exists());
         // 即使索引仍返回已删除 ID，页面查询也必须回查数据库过滤。
-        assert!(service.query_clip_records(QueryParam { page: 1, size: 10, search: Some("stale".into()) }).await.unwrap().is_empty());
+        assert!(service.query_clip_records_with(QueryParam { after: None, size: 10, search: Some("stale".into()) }, |_, dto| dto).await.unwrap().records.is_empty());
         local.update_settings(|settings| settings.max_records = 1).unwrap();
         CleanupService::new(&local).try_clean().await.unwrap();
         assert!(!paths[1].exists() && !paths[2].exists() && paths[3].exists());

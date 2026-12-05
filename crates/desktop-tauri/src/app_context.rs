@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Emitter, WebviewWindow};
 
 use {
     clip_core::domain::settings::Settings,
@@ -373,8 +373,15 @@ impl AppContext {
     ///
     /// 应在 Tauri `.setup()` 阶段调用一次。
     /// 重复调用会返回错误。
-    pub fn set_app_handle(&self, app_handle: AppHandle) -> AppResult<()> {
-        self.runtime.app_handle.set(app_handle)
+    pub fn set_app_handle(self: &Arc<Self>, app_handle: AppHandle) -> AppResult<()> {
+        self.runtime.app_handle.set(app_handle)?;
+        let context = Arc::downgrade(self);
+        self.core().set_record_change_listener(move |changes| {
+            if let Some(app) = context.upgrade().and_then(|context| context.try_app_handle()) {
+                let _ = app.emit("clip_record_change", changes);
+            }
+        });
+        Ok(())
     }
 
     /// 获取 AppHandle。

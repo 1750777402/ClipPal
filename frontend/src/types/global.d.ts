@@ -9,6 +9,8 @@ export interface ClipRecord {
   created: number;
   fileSize?: number;
   pinned_flag?: number;
+  /** 本地数据库排序值，使用十进制字符串保留整数精度。 */
+  sort_order?: string;
   file_info?: FileInfo[];
   sync_skip_reason?: string;
   sync_content_key?: string;
@@ -21,6 +23,22 @@ export interface ClipRecord {
   };
   content_truncated?: boolean; // 内容是否被截断
   original_content_length?: number; // 原始内容长度
+}
+
+export interface RecordCursor {
+  pinned: number;
+  sort_order: string;
+  id: string;
+}
+
+export interface RecordPage {
+  records: ClipRecord[];
+  next_cursor: RecordCursor | null;
+}
+
+export interface RecordChanges {
+  upserted_ids: string[];
+  removed_ids: string[];
 }
 
 export type CardSyncStatus = 'pending_upload' | 'uploading' | 'uploaded' | 'pending_download' | 'downloading';

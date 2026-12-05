@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use rbatis::{RBatis, executor::{Executor, RBatisTxExecutorGuard}};
 use rbs::to_value;
-use crate::{domain::clip::{ClipRecord, ClipRecordResource}, errors::{AppError, AppResult}, repositories::ClipRecordRepository};
+use crate::{domain::clip::{ClipRecord, ClipRecordResource, RecordPosition}, errors::{AppError, AppResult}, repositories::ClipRecordRepository};
 
 /// 本地记录仓储。只负责数据库，不操作搜索索引、缓存文件或系统剪贴板。
 pub struct SqliteClipRecordRepository { db: RBatis }
@@ -103,7 +103,12 @@ pub async fn delete_in(tx: &dyn Executor, id: i64) -> AppResult<Option<ClipRecor
 /// 执行主表查询，再按主键补齐有序资源；既能用于读事务，也能用于写事务。
 async fn load(executor: &dyn Executor, sql: &str, params: Vec<rbs::Value>) -> AppResult<Vec<ClipRecord>> {
     let mut records: Vec<ClipRecord> = rbatis::decode(executor.query(sql, params).await?)?;
-    if records.is_empty() { return Ok(records); }
+    load_resources(executor, &mut records).await?;
+    Ok(records)
+}
+
+/// 只为本页记录补齐资源，搜索候选超出本页的部分无需访问资源表。
+async fn load_resources(executor: &dyn Executor, records: &mut [ClipRecord]) -> AppResult<()> {
     // 建立“记录 ID → 数组位置”的映射，分配每个附件时不用遍历整个记录列表。
     let positions: HashMap<i64, usize> = records.iter().enumerate().map(|(index, record)| (record.id, index)).collect();
     let ids: Vec<_> = records.iter().map(|record| record.id).collect();
@@ -115,7 +120,18 @@ async fn load(executor: &dyn Executor, sql: &str, params: Vec<rbs::Value>) -> Ap
             if let Some(&index) = positions.get(&resource.record_id) { records[index].resources.push(resource); }
         }
     }
-    Ok(records)
+    Ok(())
+}
+
+/// 所有列表查询共用同一个降序边界和排序规则。
+fn page_sql(mut sql: String, mut params: Vec<rbs::Value>, after: Option<RecordPosition>, limit: i32) -> (String, Vec<rbs::Value>) {
+    if let Some((pinned, order, id)) = after {
+        sql.push_str(" AND (pinned, sort_order, id) < (?, ?, ?)");
+        params.extend([to_value!(pinned), to_value!(order), to_value!(id)]);
+    }
+    sql.push_str(" ORDER BY pinned DESC, sort_order DESC, id DESC LIMIT ?");
+    params.push(to_value!(limit));
+    (sql, params)
 }
 
 /// 在调用方事务中持久化记录与资源。
@@ -140,7 +156,7 @@ pub async fn persist_record(executor: &dyn Executor, record: &ClipRecord) -> App
 #[async_trait]
 impl ClipRecordRepository for SqliteClipRecordRepository {
     /// 读取全部记录及资源，主要供启动重建索引使用；-1 表示不限制条数。
-    async fn list_all(&self) -> AppResult<Vec<ClipRecord>> { self.list(-1, 0).await }
+    async fn list_all(&self) -> AppResult<Vec<ClipRecord>> { self.list(-1, None).await }
     /// 根据本地主键查找，记录不存在时返回 None。
     async fn find_by_id(&self, id: i64) -> AppResult<Option<ClipRecord>> {
         Ok(self.read("SELECT * FROM clip_record WHERE id=?", vec![to_value!(id)]).await?.into_iter().next())
@@ -150,26 +166,34 @@ impl ClipRecordRepository for SqliteClipRecordRepository {
         Ok(self.read("SELECT * FROM clip_record WHERE content_key=?", vec![to_value!(key)]).await?.into_iter().next())
     }
     /// 先置顶、再按最近采集顺序分页；ID 用于顺序相同时稳定排序。
-    async fn list(&self, limit: i32, offset: i64) -> AppResult<Vec<ClipRecord>> {
-        self.read("SELECT * FROM clip_record ORDER BY pinned DESC,sort_order DESC,id DESC LIMIT ? OFFSET ?", vec![to_value!(limit),to_value!(offset)]).await
+    async fn list(&self, limit: i32, after: Option<RecordPosition>) -> AppResult<Vec<ClipRecord>> {
+        let (sql, params) = page_sql("SELECT * FROM clip_record WHERE 1=1".into(), vec![], after, limit);
+        self.read(&sql, params).await
     }
     /// 搜索索引只提供候选 ID；回查数据库后统一排序分页，过滤失效结果。
-    async fn list_by_ids(&self, ids: &[String], limit: i32, offset: i64) -> AppResult<Vec<ClipRecord>> {
+    async fn list_by_ids(&self, ids: &[String], limit: i32, after: Option<RecordPosition>) -> AppResult<Vec<ClipRecord>> {
         if ids.is_empty() { return Ok(vec![]); }
         let tx = self.db.acquire_begin().await?;
         let tx = tx.defer_async(|tx| async move {
             if !tx.done() { let _ = tx.rollback().await; }
         });
         // 分批查询，搜索命中数不受 SQLite 占位符上限限制。
-        let mut found = Vec::new();
+        let mut found: Vec<ClipRecord> = Vec::new();
+        let limit = limit as usize;
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
         for chunk in ids.chunks(400) {
             let sql = format!("SELECT * FROM clip_record WHERE id IN ({})", chunk.iter().map(|_| "?").collect::<Vec<_>>().join(","));
-            found.extend(load(&tx, &sql, chunk.iter().map(|id| to_value!(id)).collect()).await?);
+            let (sql, params) = page_sql(sql, chunk.iter().map(|id| to_value!(id)).collect(), after, limit as i32);
+            found.extend(rbatis::decode::<Vec<ClipRecord>>(tx.query(&sql, params).await?)?);
+            // 任意一批排在本页条数之后的候选，都无法进入合并后的这一页。
+            found.sort_by_key(|record| std::cmp::Reverse(record.position()));
+            found.truncate(limit);
         }
+        load_resources(&tx, &mut found).await?;
         tx.commit().await?;
-        // 必须合并所有分批结果后排序，不能把每批当成独立页面。
-        found.sort_by_key(|row| std::cmp::Reverse((row.pinned, row.sort_order, row.id)));
-        Ok(found.into_iter().skip(offset as usize).take(limit as usize).collect())
+        Ok(found)
     }
     /// 保存一次采集；写入顺序、内容去重及资源替换在同一事务完成。
     async fn save_capture(&self, record: &ClipRecord) -> AppResult<ClipRecord> {

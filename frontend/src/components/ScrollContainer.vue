@@ -22,48 +22,9 @@
       <button class="load-retry-btn" type="button" @click="retryLoadRecords">重试</button>
     </div>
 
-    <!-- 骨架屏：在有数据时显示更平滑的加载状态 -->
-    <div v-else-if="isRefreshing && cards.length > 0" class="clip-list" @scroll.passive="handleScroll" ref="scrollContainer">
-      <div v-if="loadError" class="load-error-banner" role="status">
-        列表更新失败，当前显示的是已有记录
-        <button class="load-retry-btn" type="button" @click="retryLoadRecords">重试</button>
-      </div>
-      <div class="skeleton-container">
-        <div v-for="n in 3" :key="`skeleton-${n}`" class="skeleton-card">
-          <div class="skeleton-header">
-            <div class="skeleton-icon"></div>
-            <div class="skeleton-title"></div>
-            <div class="skeleton-time"></div>
-          </div>
-          <div class="skeleton-content"></div>
-        </div>
-      </div>
-
-      <!-- 真实数据，透明度渐变 - 正常流式布局 -->
-      <div class="real-content" :class="{ 'content-updating': isRefreshing }">
-        <div class="virtual-content" :style="{ height: `${virtualTotalHeight}px` }">
-          <div
-            v-for="virtualItem in virtualItems"
-            :key="virtualItem.item.id"
-            class="virtual-item"
-            :style="{ transform: `translateY(${virtualItem.offsetY}px)` }">
-            <ClipCard
-              v-memo="[virtualItem.item.id, virtualItem.item.pinned_flag, virtualItem.item.content, virtualItem.item.created, virtualItem.item.file_info, virtualItem.item.sync_skip_reason, virtualItem.item.download_name, syncStates.enabled, cardStatus(virtualItem.item)]"
-              :record="virtualItem.item"
-              :sync-enabled="syncStates.enabled"
-              :sync-status="cardStatus(virtualItem.item)"
-              :is-mobile="responsive.isMobile.value"
-              @click="handleCardClick"
-              @pin="handlePin"
-              @delete="handleDel" />
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 正常数据显示 - 流式布局 -->
+    <!-- 刷新和局部更新共用同一个容器，保留滚动位置和卡片状态。 -->
     <div class="clip-list" v-else ref="scrollContainer" @scroll.passive="handleScroll">
-      <div v-if="loadError && cards.length > 0" class="load-error-banner" role="status">
+      <div v-if="loadError" class="load-error-banner" role="status">
         列表更新失败，当前显示的是已有记录
         <button class="load-retry-btn" type="button" @click="retryLoadRecords">重试</button>
       </div>
@@ -82,7 +43,7 @@
           class="virtual-item"
           :style="{ transform: `translateY(${virtualItem.offsetY}px)` }">
           <ClipCard
-            v-memo="[virtualItem.item.id, virtualItem.item.pinned_flag, virtualItem.item.content, virtualItem.item.created, virtualItem.item.file_info, virtualItem.item.sync_skip_reason, virtualItem.item.download_name, syncStates.enabled, cardStatus(virtualItem.item)]"
+            v-memo="[virtualItem.item.id, virtualItem.item.pinned_flag, virtualItem.item.content, virtualItem.item.content_truncated, virtualItem.item.created, virtualItem.item.file_info, virtualItem.item.sync_skip_reason, virtualItem.item.download_name, virtualItem.item.sync_content_key, responsive.isMobile.value, syncStates.enabled, cardStatus(virtualItem.item)]"
             :record="virtualItem.item"
             :sync-enabled="syncStates.enabled"
             :sync-status="cardStatus(virtualItem.item)"
@@ -103,7 +64,7 @@
       <div v-if="!hasMore && cards.length > 0" class="bottom-loading">没有更多了</div>
     </div>
 
-    <SettingsDialog v-if="showSettings" v-model="showSettings" @save="handleSettingsSave" />
+    <SettingsDialog v-if="showSettings" v-model="showSettings" />
     
     <!-- 回到顶部按钮 -->
     <button 
@@ -127,30 +88,26 @@ import SettingsDialog from './SettingsDialog.vue';
 import ClipCard from './ClipCard.vue';
 import { useWindowAdaptive } from '../utils/responsive';
 import { clipApi, isSuccess } from '../utils/api';
-import { createDebouncedFunction, useMemoryManager } from '../utils/memoryManager';
+import { createDebouncedFunction } from '../utils/memoryManager';
 import { useDynamicVirtualScroll } from '../utils/dynamicVirtualScroll';
-import type { CardSyncStatus, ClipRecord, SyncCardStates } from '../types/global';
-
-// 使用内存安全的防抖函数
-// 原有的防抖函数保留以确保兼容性，但推荐使用新的createDebouncedFunction
+import type { CardSyncStatus, ClipRecord, RecordChanges, RecordCursor, SyncCardStates } from '../types/global';
 
 const search = ref('');
-const isInitialLoading = ref(false);  // 初始加载状态
-const isRefreshing = ref(false);      // 刷新状态
+const keyword = computed(() => search.value.trim());
+const isInitialLoading = ref(false);
+const isRefreshing = ref(false);
 const isFetchingMore = ref(false);
 const loadError = ref(false);
 const cards = ref<ClipRecord[]>([]);
-const page = ref(1);
 const pageSize = 20;
-const hasMore = ref(true);
-
-// 缓存机制
-const lastFetchTime = ref(0);
-const CACHE_DURATION = 2000; // 2秒内避免重复请求
-const lastSearchValue = ref('');
+const nextCursor = ref<RecordCursor | null>(null);
+const hasMore = computed(() => nextCursor.value !== null);
+const pendingChanges = new Map<string, 'upsert' | 'remove'>();
 let requestSequence = 0;
-
-// 当前列表只监听统一的本地记录变化事件，刷新频率由 smartRefresh 控制。
+let busy = false;
+let appliedSearch: string | null = null;
+let refreshRequested = false;
+let stopped = false;
 
 // 自建版统一读取可见卡片的状态。下载中的新附件在列表里临时占一张卡片。
 const SyncCardPolling = import.meta.env.VITE_EDITION === 'local'
@@ -173,12 +130,12 @@ function cardStatus(record: ClipRecord): CardSyncStatus | undefined {
 const displayCards = computed(() => {
   if (!incomingByKey.value.size) return cards.value;
   const existing = new Set(cards.value.map(card => card.sync_content_key));
-  const keyword = search.value.trim().toLowerCase();
+  const filter = keyword.value.toLowerCase();
   const incoming: ClipRecord[] = [];
   for (const item of incomingByKey.value.values()) {
     // IPC 数据异常时跳过该临时卡片，不能让一个坏的下载状态中断整个列表渲染。
     if (!item || typeof item.content_key !== 'string' || typeof item.name !== 'string') continue;
-    if (existing.has(item.content_key) || !item.name.toLowerCase().includes(keyword)) continue;
+    if (existing.has(item.content_key) || !item.name.toLowerCase().includes(filter)) continue;
     incoming.push({
       id: 'download:' + item.content_key,
       type: item.content_key.startsWith('image:') ? 'Image' : 'File',
@@ -196,6 +153,7 @@ const {
   visibleItems: virtualItems,
   totalHeight: virtualTotalHeight,
   heightCache,
+  captureScrollAnchor,
 } = useDynamicVirtualScroll(displayCards, scrollContainer);
 
 watch(incomingByKey, (current, previous) => {
@@ -214,9 +172,6 @@ const showBackToTop = ref(false);
 // 使用响应式工具
 const responsive = useWindowAdaptive();
 
-// 使用内存管理器
-const memoryManager = useMemoryManager();
-
 // 构建时决定是否引入商业前端，单机产物不包含账号/VIP/支付代码。
 const CommercialAccount = import.meta.env.VITE_EDITION === 'commercial'
   ? defineAsyncComponent(() => import('../extensions/CommercialAccount.vue')) : null;
@@ -228,178 +183,159 @@ const handleCardClick = async (item: ClipRecord) => {
   console.log('卡片被点击:', item.id);
 };
 
-/** 注册记录变化与设置窗口事件，返回所有注销函数供卸载时释放。 */
-const initEventListeners = async () => {
-  const unlisteners: Array<() => void> = [];
-  try {
-    unlisteners.push(await listen('clip_record_change', () => { smartRefresh(); }));
-    unlisteners.push(await listen('open_settings_windows', () => {
-      showSettings.value = true;
-    }));
-    return unlisteners;
-  } catch (error) {
-    console.error('事件监听失败:', error);
-    unlisteners.forEach((unlisten) => unlisten());
-    return [];
-  }
-};
+/** 用数据库的降序规则合并卡片。排序值和 ID 可能超过 JS 安全整数。 */
+function comparePosition(a: RecordCursor, b: RecordCursor) {
+  if (a.pinned !== b.pinned) return b.pinned - a.pinned;
+  const order = BigInt(b.sort_order) - BigInt(a.sort_order);
+  const difference = order || (BigInt(b.id) - BigInt(a.id));
+  return difference > 0n ? 1 : difference < 0n ? -1 : 0;
+}
 
-// 智能刷新：避免频繁的loading显示
-const smartRefresh = () => {
-  const now = Date.now();
-  
-  // 如果距离上次请求时间太短，使用防抖
-  if (now - lastFetchTime.value < CACHE_DURATION) {
-    debouncedRefresh();
-    return;
-  }
-  
-  // 如果已有数据，使用渐进式更新
-  if (cards.value.length > 0) {
-    silentRefresh();
-  } else {
-    resetAndFetch();
-  }
-};
+function position(record: ClipRecord): RecordCursor {
+  return { pinned: record.pinned_flag ?? 0, sort_order: record.sort_order ?? '0', id: record.id };
+}
 
-// 静默刷新：不显示loading，平滑更新数据
-const silentRefresh = async () => {
-  const requestId = ++requestSequence;
-  const requestSearch = search.value;
-  try {
-    // 刷新接管当前请求，清除被替代的初始加载和分页状态。
-    isInitialLoading.value = false;
-    isFetchingMore.value = false;
-    isRefreshing.value = true;
-    loadError.value = false;
-    const response = await clipApi.getClipRecords({
-      page: 1,
-      size: pageSize,
-      search: search.value
-    });
-    
-    if (requestId === requestSequence && requestSearch === search.value) {
-      if (!isSuccess(response) || !Array.isArray(response.data)) {
-        loadError.value = true;
-        return;
-      }
-      const data = response.data;
-      // 平滑更新数据
-      await nextTick();
-      if (requestId !== requestSequence || requestSearch !== search.value) return;
-      cards.value = [...data];
-      page.value = 2;
-      hasMore.value = data.length >= pageSize;
-      lastFetchTime.value = Date.now();
-    }
-  } catch (error) {
-    if (requestId === requestSequence) {
-      loadError.value = true;
-      if (import.meta.env.DEV) console.error('刷新剪贴板记录失败:', error);
-    }
-  } finally {
-    // 延迟移除刷新状态，让动画更平滑
-    if (requestId === requestSequence) {
-      if (cards.value.length === 0) {
-        // 空结果需要立即显示空状态，不能让骨架屏分支继续占住列表。
-        isRefreshing.value = false;
-      } else {
-        memoryManager.setTimeout(() => {
-          if (requestId === requestSequence) isRefreshing.value = false;
-        }, 300);
-      }
-    }
-  }
-};
+/** 同一轮列表查询串行执行，搜索变化会立即使之前的响应失效。 */
+async function fetchPage(mode: 'reset' | 'refresh' | 'next') {
+  if (stopped || busy) return;
+  const after = mode === 'next' ? nextCursor.value : null;
+  if (mode === 'next' && (!after || appliedSearch !== keyword.value)) return;
+  const requestId = requestSequence;
+  const requestSearch = keyword.value;
+  const size = mode === 'refresh' ? Math.max(pageSize, cards.value.length) : pageSize;
 
-/** 回到列表顶部并重新请求第一页，适用于搜索词变化或空列表刷新。 */
-const resetAndFetch = () => {
-  page.value = 1;
-  hasMore.value = true;
-  // 重置虚拟滚动位置
-  if (scrollContainer.value) {
-    scrollContainer.value.scrollTop = 0;
-  }
-  fetchClipRecords(true);
-};
-
-/** 重试时重新读取第一页，并让虚拟列表回到新结果的有效滚动范围。 */
-const retryLoadRecords = () => {
+  busy = true;
+  isInitialLoading.value = mode !== 'next' && cards.value.length === 0;
+  isRefreshing.value = mode !== 'next';
+  isFetchingMore.value = mode === 'next';
   loadError.value = false;
-  resetAndFetch();
-};
-
-/** 加载当前页。刷新覆盖列表，加载下一页时追加结果。 */
-const fetchClipRecords = async (isRefresh = false) => {
-  if (!isRefresh && !hasMore.value) return;
-  // 分页不能打断正在进行的刷新，也不能重复请求同一页；显式刷新仍可接管旧请求。
-  if (!isRefresh && (isInitialLoading.value || isRefreshing.value || isFetchingMore.value)) return;
-  
-  const requestId = ++requestSequence;
-  const requestSearch = search.value;
-  const currentPage = page.value;
-  const now = Date.now();
-  
   try {
-    // 智能loading：只在真正需要时显示
-    // 每个新请求完整接管加载状态，避免旧请求失效后留下无法清理的标记。
-    isRefreshing.value = false;
-    isInitialLoading.value = currentPage === 1 && cards.value.length === 0;
-    isFetchingMore.value = currentPage > 1;
-    loadError.value = false;
-
-    const response = await clipApi.getClipRecords({
-      page: currentPage,
-      size: pageSize,
-      search: search.value
-    });
-    
-    // 请求序号和搜索词必须仍匹配，旧响应不能覆盖新一轮搜索。
-    if (requestId === requestSequence && requestSearch === search.value) {
-      if (!isSuccess(response) || !Array.isArray(response.data)) {
-        loadError.value = true;
-        return;
-      }
-      const data = response.data;
-      
-      if (isRefresh || currentPage === 1) {
-        cards.value = [...data];
-      } else {
-        cards.value.push(...data);
-      }
-      
-      if (data.length < pageSize) hasMore.value = false;
-      page.value++;
-      lastFetchTime.value = now;
-    }
-  } catch (error) {
-    if (requestId === requestSequence) {
+    const response = await clipApi.getClipRecords({ after, size, search: requestSearch });
+    if (requestId !== requestSequence || stopped) return;
+    if (!isSuccess(response) || !Array.isArray(response.data?.records)) {
       loadError.value = true;
-      if (import.meta.env.DEV) console.error('加载剪贴板记录失败:', error);
+      return;
     }
+
+    const restore = mode === 'refresh' ? captureScrollAnchor() : undefined;
+    const byId = new Map(mode === 'next' ? cards.value.map(record => [record.id, record]) : []);
+    for (const record of response.data.records) byId.set(record.id, record);
+    // 翻页只补入当前窗口的记录。以服务端游标推进，即使这一页需要去重。
+    cards.value = [...byId.values()].sort((a, b) => comparePosition(position(a), position(b)));
+    appliedSearch = requestSearch;
+    nextCursor.value = response.data.next_cursor;
+    await nextTick();
+    if (requestId !== requestSequence || stopped) return;
+    if (mode === 'reset' && scrollContainer.value) scrollContainer.value.scrollTop = 0;
+    restore?.();
+  } catch (error) {
+    if (requestId === requestSequence && !stopped) loadError.value = true;
+    if (import.meta.env.DEV) console.error('加载剪贴板列表失败:', error);
   } finally {
-    if (requestId === requestSequence) {
+    if (requestId === requestSequence && !stopped) {
+      busy = false;
       isInitialLoading.value = false;
+      isRefreshing.value = false;
       isFetchingMore.value = false;
+      processPendingUpdates();
     }
   }
-};
+}
+
+/** 增删通知按 ID 合并，Rust 用当前搜索词返回仍存在且命中的卡片。 */
+async function applyRecordChanges() {
+  const batch = new Map(pendingChanges);
+  pendingChanges.clear();
+  const upsertedIds = [...batch.keys()].filter(id => batch.get(id) === 'upsert');
+  const requestId = requestSequence;
+  busy = true;
+  try {
+    let updated: ClipRecord[] = [];
+    if (upsertedIds.length) {
+      const response = await clipApi.getChangedClipRecords(upsertedIds, keyword.value);
+      if (requestId !== requestSequence || stopped) return;
+      if (!isSuccess(response) || !Array.isArray(response.data)) {
+        throw new Error(response.error || '无效的记录变更响应');
+      }
+      updated = response.data;
+    }
+
+    const restore = captureScrollAnchor();
+    const byId = new Map(cards.value.map(record => [record.id, record]));
+    for (const id of batch.keys()) byId.delete(id);
+    for (const record of updated) {
+      // 只合并到已加载区间。更旧的记录将由游标分页返回。
+      if (!nextCursor.value || comparePosition(position(record), nextCursor.value) <= 0) {
+        byId.set(record.id, record);
+      }
+    }
+    for (const id of batch.keys()) {
+      if (!byId.has(id)) heightCache.delete(id);
+    }
+    cards.value = [...byId.values()].sort((a, b) => comparePosition(position(a), position(b)));
+    await nextTick();
+    if (requestId === requestSequence && !stopped) restore?.();
+  } catch (error) {
+    if (requestId === requestSequence && !stopped) {
+      for (const [id, change] of batch) {
+        if (!pendingChanges.has(id)) pendingChanges.set(id, change);
+      }
+      loadError.value = true;
+    }
+    if (import.meta.env.DEV) console.error('更新剪贴板列表失败:', error);
+  } finally {
+    if (requestId === requestSequence && !stopped) {
+      busy = false;
+      processPendingUpdates();
+    }
+  }
+}
+
+function processPendingUpdates() {
+  if (stopped || busy || loadError.value || appliedSearch !== keyword.value) return;
+  if (refreshRequested) {
+    refreshRequested = false;
+    void fetchPage('refresh');
+  } else if (pendingChanges.size) {
+    void applyRecordChanges();
+  } else {
+    const container = scrollContainer.value;
+    if (container && container.scrollHeight <= container.clientHeight && hasMore.value) {
+      void fetchPage('next');
+    }
+  }
+}
+
+function queueRecordChanges(change: RecordChanges) {
+  for (const id of change.upserted_ids) pendingChanges.set(id, 'upsert');
+  for (const id of change.removed_ids) pendingChanges.set(id, 'remove');
+  processPendingUpdates();
+}
+
+/** 置顶或展示设置变化后重读已加载范围，重新计算分页边界。 */
+function smartRefresh() {
+  refreshRequested = true;
+  processPendingUpdates();
+}
+
+function retryLoadRecords() {
+  loadError.value = false;
+  if (appliedSearch !== keyword.value) {
+    void fetchPage('reset');
+  } else {
+    smartRefresh();
+  }
+}
 
 /** 更新回顶按钮状态，并在接近底部时提前加载下一页。 */
 const handleScroll = () => {
-  if (!scrollContainer.value) return;
-
-  const { scrollTop: newScrollTop, clientHeight, scrollHeight } = scrollContainer.value;
-
-  // 控制回到顶部按钮显示
-  const threshold = Math.max(clientHeight * 0.8, 300);
-  showBackToTop.value = newScrollTop > threshold;
-
-  // 分页加载逻辑 - 滚动到底部时加载下一页
-  if (!loadError.value && !isFetchingMore.value && hasMore.value && newScrollTop + clientHeight >= scrollHeight - 200) {
-    fetchClipRecords();
+  const container = scrollContainer.value;
+  if (!container) return;
+  const { scrollTop, clientHeight, scrollHeight } = container;
+  showBackToTop.value = scrollTop > Math.max(clientHeight * 0.8, 300);
+  if (!loadError.value && scrollTop + clientHeight >= scrollHeight - 200) {
+    void fetchPage('next');
   }
-
 };
 
 // 回到顶部功能
@@ -414,89 +350,47 @@ const scrollToTop = () => {
 
 
 
-// 使用内存安全的防抖函数
-const searchDebounced = createDebouncedFunction((newValue: string) => {
-  // 如果搜索值没有实际变化，不触发请求
-  if (newValue === lastSearchValue.value) return;
-
-  lastSearchValue.value = newValue;
-  page.value = 1;
-  hasMore.value = true;
-  // 重置虚拟滚动位置
-  if (scrollContainer.value) {
-    scrollContainer.value.scrollTop = 0;
-  }
-
-  // 搜索时的智能loading
-  if (cards.value.length > 0 && newValue.trim()) {
-    // 有数据且正在搜索时，使用渐进式更新
-    silentRefresh();
-  } else {
-    // 初始搜索或清空搜索时，正常加载
-    fetchClipRecords(true);
-  }
-}, 500); // 增加防抖时间到500ms，进一步减少请求频率
-
-// 使用内存安全的防抖刷新
-const debouncedRefresh = createDebouncedFunction(() => {
-  if (cards.value.length > 0) {
-    silentRefresh();
-  } else {
-    resetAndFetch();
-  }
-}, 500);
-
-watch(search, (newValue) => {
-  searchDebounced(newValue);
-});
-
-// 响应式设备检测已移到responsive工具中
+// 输入改变时立即使旧请求失效，防抖只控制新查询何时开始。
+const searchDebounced = createDebouncedFunction(() => { void fetchPage('reset'); }, 500);
+watch(keyword, () => {
+  requestSequence++;
+  busy = false;
+  appliedSearch = null;
+  nextCursor.value = null;
+  isFetchingMore.value = false;
+  loadError.value = false;
+  searchDebounced();
+}, { flush: 'sync' });
 
 const showSettings = ref(false);
-
-// 设置更新后只刷新本地列表。
-const handleSettingsSave = async () => { smartRefresh(); };
-
-/** 置顶会改变全列表顺序，成功后重新获取第一页。 */
-const handlePin = () => {
-  smartRefresh();
-};
-
-/** 删除后重新查询页面，补齐因删除而前移的记录。 */
-const handleDel = () => {
-  smartRefresh();
-};
+const handlePin = smartRefresh;
+const handleDel = (record: ClipRecord) => queueRecordChanges({ upserted_ids: [], removed_ids: [record.id] });
 
 let eventUnlisteners: Array<() => void> = [];
-let isScrollContainerUnmounted = false;
 
 onMounted(async () => {
-  lastSearchValue.value = search.value;
-  // 列表查询不等待窗口事件订阅，避免事件系统初始化变慢时页面一直停在加载态。
-  void fetchClipRecords();
-  const registeredListeners = await initEventListeners();
-  if (isScrollContainerUnmounted) {
-    registeredListeners.forEach((unlisten) => unlisten());
-    return;
+  // 先订阅变更，再读首屏，防止首屏查询期间漏掉已提交记录。
+  const listeners = await Promise.allSettled([
+    listen<RecordChanges>('clip_record_change', ({ payload }) => queueRecordChanges(payload)),
+    listen('clip_record_view_change', smartRefresh),
+    listen('open_settings_windows', () => { showSettings.value = true; }),
+  ]);
+  for (const listener of listeners) {
+    if (listener.status === 'fulfilled') {
+      if (stopped) listener.value();
+      else eventUnlisteners.push(listener.value);
+    } else {
+      console.error('事件监听失败:', listener.reason);
+    }
   }
-  eventUnlisteners = registeredListeners;
-
+  if (!stopped && appliedSearch === null && !busy) void fetchPage('reset');
 });
 
 onBeforeUnmount(() => {
-  isScrollContainerUnmounted = true;
-  requestSequence += 1;
-  // 响应式监听器在useWindowAdaptive中自动清理
-
-  // 清理防抖函数
-  debouncedRefresh.cancel();
+  stopped = true;
   searchDebounced.cancel();
-
-  // 注销本次挂载注册的事件，避免组件销毁后仍触发列表请求。
-  eventUnlisteners.forEach((unlisten) => unlisten());
+  eventUnlisteners.forEach(unlisten => unlisten());
   eventUnlisteners = [];
-
-
 });
 </script>
 
@@ -618,6 +512,7 @@ onBeforeUnmount(() => {
 }
 
 .clip-list {
+  overflow-anchor: none;
   flex: 1;
   overflow-y: auto;
   padding: var(--spacing-md) 0;
@@ -653,84 +548,6 @@ onBeforeUnmount(() => {
 
 .clip-list::-webkit-scrollbar-track {
   background: transparent;
-}
-
-/* 骨架屏样式 */
-.skeleton-container {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 2;
-  background: var(--bg-color, #f5f7fa);
-  animation: fadeIn 0.3s ease;
-}
-
-.skeleton-card {
-  background: var(--card-bg);
-  border-radius: var(--radius-lg);
-  margin: 0 var(--spacing-xl) var(--spacing-lg) var(--spacing-xl);
-  padding: var(--spacing-lg);
-  border: var(--border-width) solid var(--border-color);
-}
-
-.skeleton-header {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-md);
-  margin-bottom: var(--spacing-md);
-}
-
-.skeleton-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-.skeleton-title {
-  flex: 1;
-  height: 16px;
-  border-radius: 4px;
-  background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-.skeleton-time {
-  width: 80px;
-  height: 12px;
-  border-radius: 4px;
-  background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-.skeleton-content {
-  height: 60px;
-  border-radius: 8px;
-  background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-
-.real-content {
-  transition: opacity 0.3s ease;
-}
-
-.content-updating {
-  opacity: 0.6;
 }
 
 @keyframes fadeIn {
@@ -971,11 +788,6 @@ onBeforeUnmount(() => {
     font-size: 18px;
   }
 
-  .skeleton-card {
-    margin: 0 12px 12px 12px;
-    padding: 12px;
-  }
-
   /* 空状态响应式调整 */
   .empty-state {
     padding: var(--spacing-2xl) var(--spacing-md);
@@ -1114,11 +926,6 @@ onBeforeUnmount(() => {
     font-size: 13px;
   }
   
-  .skeleton-card {
-    margin: 0 8px 10px 8px;
-    padding: 10px;
-  }
-  
   .bottom-loading {
     padding: 12px;
     font-size: 13px;
@@ -1187,34 +994,6 @@ onBeforeUnmount(() => {
     font-size: 13px;
   }
   
-  .skeleton-card {
-    margin: 0 6px 8px 6px;
-    padding: 8px;
-  }
-  
-  .skeleton-header {
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-  
-  .skeleton-icon {
-    width: 16px;
-    height: 16px;
-  }
-  
-  .skeleton-title {
-    height: 14px;
-  }
-  
-  .skeleton-time {
-    width: 60px;
-    height: 10px;
-  }
-  
-  .skeleton-content {
-    height: 50px;
-  }
-
   /* 极小屏幕空状态调整 */
   .empty-state {
     padding: var(--spacing-lg) var(--spacing-xs);
@@ -1312,10 +1091,6 @@ onBeforeUnmount(() => {
     gap: 10px;
   }
   
-  .skeleton-card {
-    padding: 8px 12px;
-    margin-bottom: 8px;
-  }
 }
 
 /* Windows平台特殊优化 */
@@ -1376,14 +1151,6 @@ onBeforeUnmount(() => {
     --scrollbar-thumb: #4a9a9a;
     --spinner-border: #333333;
     --spinner-color: #4a9a9a;
-  }
-  
-  .skeleton-icon,
-  .skeleton-title,
-  .skeleton-time,
-  .skeleton-content {
-    background: linear-gradient(90deg, #2d2d2d 25%, #3d3d3d 50%, #2d2d2d 75%);
-    background-size: 200% 100%;
   }
   
   .search-input::placeholder {

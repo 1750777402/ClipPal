@@ -194,7 +194,6 @@ async fn eventually(mut condition: impl AsyncFnMut() -> bool) {
 fn store(app: &SelfhostContext) -> SqliteSyncStore {
     SqliteSyncStore {
         local: app.local.clone(),
-        notify: Arc::new(|| {}),
         transport: FakeServer::new(),
         transfers: Transfers::default(),
         encoder: Arc::new(encode),
@@ -420,6 +419,8 @@ async fn offline_delete_survives_restart_and_lost_acknowledgement() {
 async fn failed_page_rolls_back_records_and_cursor_and_does_not_enqueue() {
     let dir = tempfile::tempdir().unwrap();
     let app = open(&dir.path().join("test.db")).await;
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.local().set_record_change_listener(move |change| { sender.send(change).unwrap(); });
     sync_store::initialize(app.local().db()).await.unwrap();
     sync_store::initialize_history(app.local(), SyncLimits::default()).await.unwrap();
     let store = store(&app);
@@ -441,16 +442,25 @@ async fn failed_page_rolls_back_records_and_cursor_and_does_not_enqueue() {
     assert!(store.apply(0, make_page()).await.is_err());
     assert_eq!(store.cursor().await.unwrap(), 0);
     assert_eq!(app.local().repositories().clip_records().count().await.unwrap(), 0);
+    assert!(events.try_recv().is_err());
     app.local().db().exec("DROP TRIGGER fail_second", vec![]).await.unwrap();
 
     store.apply(0, make_page()).await.unwrap();
     assert_eq!(store.cursor().await.unwrap(), 2);
     assert_eq!(app.local().repositories().clip_records().count().await.unwrap(), 2);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.upserted_ids.len(), 2);
+    assert!(event.removed_ids.is_empty());
     assert!(store.pending().await.unwrap().is_empty());
     let states = sync_store::card_uploads(app.local().db(), &[text_key("first"), text_key("second")])
         .await.unwrap();
     assert_eq!(states.get(&text_key("first")), Some(&None));
     assert_eq!(states.get(&text_key("second")), Some(&None));
+    store.apply(2, PullPage { changes: vec![Change {
+        sync_seq: 3, operation_id: None, committed_at: 2,
+        content_key: text_key("first"), action: Action::Delete,
+    }], has_more: false }).await.unwrap();
+    assert_eq!(events.try_recv().unwrap().removed_ids, [event.upserted_ids[0].clone()]);
 }
 
 /// 本机动作回流时保持原待传状态，远端动作落库后留下可跨重启恢复的完成标记。
@@ -658,7 +668,7 @@ async fn image_download_retries_without_advancing_cursor() {
     sync_store::initialize(app.local().db()).await.unwrap();
     sync_store::initialize_history(app.local(), limits).await.unwrap();
     let store = SqliteSyncStore {
-        local: app.local.clone(), notify: Arc::new(|| {}),
+        local: app.local.clone(),
         transport: server.clone(), transfers: Transfers::default(),
         encoder: Arc::new(encode),
     };

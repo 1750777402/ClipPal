@@ -1,12 +1,12 @@
 <template>
   <div class="smart-content-display">
     <!-- 内容类型指示器 -->
-    <div class="content-type-indicator" v-if="showTypeIndicator && detectedContent.type.type !== 'text'">
-      <div class="type-badge" :class="`type-${detectedContent.type.type}`">
-        <i class="type-icon" :class="getTypeIcon(detectedContent.type)"></i>
-        <span class="type-text">{{ getTypeDisplayName(detectedContent.type) }}</span>
-        <span class="confidence-text" v-if="detectedContent.type.confidence < 0.8">
-          {{ Math.round(detectedContent.type.confidence * 100) }}%
+    <div class="content-type-indicator" v-if="showTypeIndicator && contentType.type !== 'text'">
+      <div class="type-badge" :class="`type-${contentType.type}`">
+        <i class="type-icon" :class="getTypeIcon(contentType)"></i>
+        <span class="type-text">{{ getTypeDisplayName(contentType) }}</span>
+        <span class="confidence-text" v-if="contentType.confidence < 0.8">
+          {{ Math.round(contentType.confidence * 100) }}%
         </span>
       </div>
     </div>
@@ -18,21 +18,21 @@
       'overlay-partial': shouldShowOverlay === 'partial',
       'overlay-full': shouldShowOverlay === 'full',
       'scroll-visible': showScrollbar
-    }" ref="contentArea">
+    }" ref="contentArea" @scroll.passive="handleScroll">
       
       <!-- JSON 内容 -->
-      <div v-if="detectedContent.type.type === 'json'" class="json-content">
+      <div v-if="contentType.type === 'json'" class="json-content">
         <div class="content-header">
           <span class="content-label">JSON 数据</span>
-          <button class="copy-btn" @click="copyContent" title="复制格式化内容">
+          <button class="copy-btn" type="button" @click.stop="emit('copy')" @dblclick.stop title="仅复制">
             <i class="iconfont icon-copy"></i>
           </button>
         </div>
-        <pre class="formatted-code" v-html="highlightedContent" ref="codeElement"></pre>
+        <pre class="formatted-code" v-bind="presentation.attributes"></pre>
       </div>
 
       <!-- Markdown 内容 -->
-      <div v-else-if="detectedContent.type.type === 'markdown'" class="markdown-content">
+      <div v-else-if="contentType.type === 'markdown'" class="markdown-content">
         <div class="content-header">
           <span class="content-label">Markdown 文档</span>
           <div class="markdown-controls">
@@ -40,30 +40,30 @@
                     @click="markdownViewMode = 'preview'" class="view-btn">预览</button>
             <button :class="{ active: markdownViewMode === 'code' }" 
                     @click="markdownViewMode = 'code'" class="view-btn">源码</button>
-            <button class="copy-btn" @click="copyContent" title="复制Markdown">
+            <button class="copy-btn" type="button" @click.stop="emit('copy')" @dblclick.stop title="仅复制">
               <i class="iconfont icon-copy"></i>
             </button>
           </div>
         </div>
-        <div v-if="markdownViewMode === 'preview'" class="markdown-preview-content" v-html="renderedMarkdown"></div>
-        <pre v-else class="formatted-code">{{ formattedContent }}</pre>
+        <div v-if="markdownViewMode === 'preview'" class="markdown-preview-content" v-bind="presentation.attributes"></div>
+        <pre v-else class="formatted-code" v-bind="presentation.attributes"></pre>
       </div>
 
       <!-- 代码内容 -->
-      <div v-else-if="detectedContent.type.type === 'code'" class="code-content">
+      <div v-else-if="contentType.type === 'code'" class="code-content">
         <div class="content-header">
           <span class="content-label">代码片段</span>
         </div>
-        <pre class="formatted-code" v-html="highlightedContent" ref="codeElement"></pre>
+        <pre class="formatted-code" v-bind="presentation.attributes"></pre>
       </div>
 
       <!-- URL 内容 -->
-      <div v-else-if="detectedContent.type.type === 'url'" class="url-content">
+      <div v-else-if="contentType.type === 'url'" class="url-content">
         <div class="content-header">
           <span class="content-label">链接地址</span>
         </div>
         <div class="url-list">
-          <div v-for="(url, index) in extractedUrls" :key="index" class="url-item">
+          <div v-for="(url, index) in presentation.links" :key="index" class="url-item">
             <i class="iconfont icon-link"></i>
             <a :href="url" target="_blank" rel="noopener noreferrer" class="url-link">{{ url }}</a>
           </div>
@@ -71,12 +71,12 @@
       </div>
 
       <!-- 邮箱内容 -->
-      <div v-else-if="detectedContent.type.type === 'email'" class="email-content">
+      <div v-else-if="contentType.type === 'email'" class="email-content">
         <div class="content-header">
           <span class="content-label">邮箱地址</span>
         </div>
         <div class="email-list">
-          <div v-for="(email, index) in extractedEmails" :key="index" class="email-item">
+          <div v-for="(email, index) in presentation.links" :key="index" class="email-item">
             <i class="iconfont icon-mail"></i>
             <a :href="`mailto:${email}`" class="email-link">{{ email }}</a>
           </div>
@@ -85,7 +85,7 @@
 
       <!-- 默认文本内容 -->
       <div v-else class="text-content">
-        <p class="text-preview">{{ currentDisplayContent }}</p>
+        <p class="text-preview" v-bind="presentation.attributes"></p>
       </div>
     </div>
 
@@ -114,9 +114,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import hljs from 'highlight.js/lib/core';
-import { detectContentType, formatContent, type DetectedContent } from '../utils/contentDetector';
+import { detectContentType, formatContent, type ContentType } from '../utils/contentDetector';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 
@@ -150,88 +150,77 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const emit = defineEmits<{
-  (e: 'copy', content: string): void;
-  (e: 'update:content', content: string): void;
+  (e: 'copy'): void;
 }>();
 
 // 响应式数据
-const isExpanded = ref(props.autoExpand);
+const isExpanded = ref(props.autoExpand && !props.isTruncated);
+const isLoadingFullContent = ref(false);
+const isRenderingFullContent = ref(false);
+const currentDisplayContent = ref(props.content);
 const showScrollbar = ref(false);
-const shouldShowExpand = ref(false);
+const contentOverflows = ref(false);
+const shouldShowExpand = computed(() => props.isTruncated || contentOverflows.value || isExpanded.value);
 const shouldShowOverlay = ref<'none' | 'partial' | 'full'>('none');
 const showStickyCollapse = ref(false);
 const markdownViewMode = ref<'preview' | 'code'>('preview');
 const contentArea = ref<HTMLElement | null>(null);
-const codeElement = ref<HTMLElement | null>(null);
 let progressiveFrame: number | null = null;
+let loadVersion = 0;
 
-// 内容检测（基于当前显示内容）
-const detectedContent = computed<DetectedContent>(() => {
-  return detectContentType(currentDisplayContent.value);
+// 分帧追加时先显示纯文本，等内容完整后再检测类型。
+const contentType = computed<ContentType>(() => {
+  if (isRenderingFullContent.value) return { type: 'text', confidence: 1 };
+  return detectContentType(currentDisplayContent.value).type;
 });
 
-// 格式化内容
-const formattedContent = computed(() => {
-  return formatContent(currentDisplayContent.value, detectedContent.value.type);
-});
+// 只缓存当前格式的展示结果，收起时按预览重新计算，释放全文的派生内容。
+const presentation = computed<{
+  attributes?: { textContent: string } | { innerHTML: string };
+  links?: string[];
+}>(() => {
+  const content = currentDisplayContent.value;
+  const type = contentType.value;
 
-// 简化的语法高亮 - 性能优先
-const highlightedContent = computed(() => {
-  const content = formattedContent.value;
-
-  // 内容太大时跳过高亮，避免性能问题
-  if (content.length > 50 * 1024) { // 50KB以上不高亮
-    return content;
+  if (type.type === 'json' || type.type === 'code') {
+    const formatted = formatContent(content, type);
+    // 跳过大型代码片段的语法高亮。
+    if (formatted.length <= 50 * 1024) {
+      try {
+        const result = hljs.highlightAuto(formatted, ['javascript', 'json', 'html', 'css', 'sql']);
+        return { attributes: { innerHTML: result.value } };
+      } catch (error) {
+        console.warn('语法高亮失败:', error);
+      }
+    }
+    return { attributes: { textContent: formatted } };
   }
 
-  try {
-    // 使用 hljs 的自动检测，简单有效
-    const result = hljs.highlightAuto(content, ['javascript', 'json', 'html', 'css', 'sql']);
-    return result.value;
-  } catch (error) {
-    // 高亮失败就返回原内容，不影响功能
-    return content;
-  }
-});
-
-// Markdown 渲染（基于当前显示内容）
-const renderedMarkdown = computed(() => {
-  if (detectedContent.value.type.type === 'markdown') {
+  if (type.type === 'markdown' && markdownViewMode.value === 'preview') {
     try {
-      const rendered = marked(currentDisplayContent.value, {
+      const rendered = marked(content, {
         breaks: true,
         gfm: true,
         async: false,
       });
-      return DOMPurify.sanitize(rendered);
+      return { attributes: { innerHTML: DOMPurify.sanitize(rendered) } };
     } catch (error) {
       console.warn('Markdown渲染失败:', error);
-      return DOMPurify.sanitize(currentDisplayContent.value);
     }
   }
-  return '';
-});
 
-// 提取URL（基于当前显示内容）
-const extractedUrls = computed(() => {
-  if (detectedContent.value.type.type === 'url') {
-    const urlPattern = /https?:\/\/[^\s]+/gi;
-    return currentDisplayContent.value.match(urlPattern) || [];
+  if (type.type === 'url') {
+    return { links: content.match(/https?:\/\/[^\s]+/gi) ?? [] };
   }
-  return [];
-});
+  if (type.type === 'email') {
+    return { links: content.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi) ?? [] };
+  }
 
-// 提取邮箱（基于当前显示内容）
-const extractedEmails = computed(() => {
-  if (detectedContent.value.type.type === 'email') {
-    const emailPattern = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
-    return currentDisplayContent.value.match(emailPattern) || [];
-  }
-  return [];
+  return { attributes: { textContent: content } };
 });
 
 // 获取类型图标
-const getTypeIcon = (type: any) => {
+const getTypeIcon = (type: ContentType) => {
   const iconMap: Record<string, string> = {
     json: 'icon-json',
     markdown: 'icon-text',
@@ -244,7 +233,7 @@ const getTypeIcon = (type: any) => {
 };
 
 // 获取类型显示名称
-const getTypeDisplayName = (type: any) => {
+const getTypeDisplayName = (type: ContentType) => {
   const nameMap: Record<string, string> = {
     json: 'JSON',
     markdown: 'Markdown',
@@ -256,88 +245,92 @@ const getTypeDisplayName = (type: any) => {
   return nameMap[type.type] || '文本';
 };
 
-// 复制内容
-const copyContent = async () => {
-  try {
-    const contentToCopy = formattedContent.value;
-    await navigator.clipboard.writeText(contentToCopy);
-    emit('copy', contentToCopy);
-  } catch (error) {
-    console.error('复制失败:', error);
-  }
-};
-
-// 当前显示内容（支持渐进加载）
-const currentDisplayContent = ref(props.content);
-const isLoadingFullContent = ref(false);
-
-// 渐进式更新大内容，避免UI卡顿
-const updateContentProgressively = async (content: string) => {
+// 取消下一帧，释放回调持有的原文。
+const cancelProgressiveRender = () => {
   if (progressiveFrame !== null) {
     cancelAnimationFrame(progressiveFrame);
     progressiveFrame = null;
   }
+  isRenderingFullContent.value = false;
+};
 
+// 全文到达后分帧显示大文本，收起时可立即中止。
+const updateContentProgressively = (content: string) => {
   if (content.length <= 200 * 1024) {
-    // 小于200KB直接更新
     currentDisplayContent.value = content;
     return;
   }
 
-  // 大内容分批更新，使用requestAnimationFrame确保不阻塞渲染
-  const chunkSize = 50 * 1024; // 减少到50KB每块，更平滑
-  let currentPos = 0;
-
+  isRenderingFullContent.value = true;
+  const chunkSize = 50 * 1024;
+  let visibleLength = 0;
   const updateChunk = () => {
-    const nextPos = Math.min(currentPos + chunkSize, content.length);
-    currentDisplayContent.value = content.substring(0, nextPos);
-    currentPos = nextPos;
-
-    if (currentPos < content.length) {
-      // 使用requestAnimationFrame而不是setTimeout，更好的性能
+    visibleLength = Math.min(visibleLength + chunkSize, content.length);
+    currentDisplayContent.value = content.slice(0, visibleLength);
+    if (visibleLength < content.length) {
       progressiveFrame = requestAnimationFrame(updateChunk);
+    } else {
+      progressiveFrame = null;
+      isRenderingFullContent.value = false;
     }
   };
 
   progressiveFrame = requestAnimationFrame(updateChunk);
 };
 
-// 切换展开状态
+// 收起时恢复列表预览，并忽略任何过期的全文响应。
+const resetToPreview = () => {
+  loadVersion++;
+  cancelProgressiveRender();
+  isLoadingFullContent.value = false;
+  isExpanded.value = false;
+  showStickyCollapse.value = false;
+  currentDisplayContent.value = props.content;
+  if (contentArea.value) contentArea.value.scrollTop = 0;
+};
+
 const toggleExpand = async () => {
-  if (!isExpanded.value && props.isTruncated && props.onLoadFullContent) {
-    // 展开截断内容时，先获取全量数据
-    isLoadingFullContent.value = true;
-    try {
-      const fullContent = await props.onLoadFullContent();
-      // 渐进式更新内容避免卡顿
-      await updateContentProgressively(fullContent);
-      emit('update:content', fullContent);
-    } catch (error) {
-      console.error('获取全量内容失败:', error);
-      // 即使失败也要展开当前内容
-    } finally {
+  if (isExpanded.value) {
+    resetToPreview();
+    return;
+  }
+  if (!props.isTruncated) {
+    isExpanded.value = true;
+    return;
+  }
+  if (isLoadingFullContent.value || !props.onLoadFullContent) return;
+
+  const requestVersion = ++loadVersion;
+  isLoadingFullContent.value = true;
+  try {
+    const fullContent = await props.onLoadFullContent();
+    if (requestVersion !== loadVersion) return;
+    isExpanded.value = true;
+    updateContentProgressively(fullContent);
+  } catch (error) {
+    if (requestVersion === loadVersion) console.error('获取全量内容失败:', error);
+  } finally {
+    if (requestVersion === loadVersion) {
       isLoadingFullContent.value = false;
     }
   }
-  
-  isExpanded.value = !isExpanded.value;
 };
 
 // 处理滚动
 const handleScroll = () => {
-  if (!contentArea.value) return;
-  showStickyCollapse.value = contentArea.value.scrollTop > 100;
+  showStickyCollapse.value = isExpanded.value && (contentArea.value?.scrollTop ?? 0) > 100;
 };
 
-// 检查是否需要展开功能
-const checkExpandNeeded = () => {
-  if (!contentArea.value) return;
-  
+// DOM 更新后测量显示区域，让短文本的展开按钮和滚动条跟随实际高度。
+const measureContent = () => {
+  const area = contentArea.value;
+  if (!area) return;
+
   const maxHeight = props.maxHeight;
-  const actualHeight = contentArea.value.scrollHeight;
-  
-  shouldShowExpand.value = actualHeight > maxHeight;
-  
+  const actualHeight = area.scrollHeight;
+  contentOverflows.value = actualHeight > maxHeight;
+  showScrollbar.value = isExpanded.value && actualHeight > area.clientHeight;
+
   if (actualHeight > maxHeight * 1.5) {
     shouldShowOverlay.value = 'full';
   } else if (actualHeight > maxHeight) {
@@ -347,52 +340,21 @@ const checkExpandNeeded = () => {
   }
 };
 
-// 监听展开状态变化
-watch(isExpanded, (newVal) => {
-  if (newVal) {
-    nextTick(() => {
-      if (contentArea.value) {
-        contentArea.value.addEventListener('scroll', handleScroll);
-        showScrollbar.value = contentArea.value.scrollHeight > contentArea.value.clientHeight;
-      }
-    });
+watch([() => props.content, () => props.isTruncated], ([content, truncated], [, wasTruncated]) => {
+  if (truncated || wasTruncated) {
+    resetToPreview();
   } else {
-    if (contentArea.value) {
-      contentArea.value.removeEventListener('scroll', handleScroll);
-      showStickyCollapse.value = false;
-    }
+    currentDisplayContent.value = content;
   }
 });
 
-// 监听内容变化
-watch(() => props.content, (newContent) => {
-  if (progressiveFrame !== null) {
-    cancelAnimationFrame(progressiveFrame);
-    progressiveFrame = null;
-  }
-  currentDisplayContent.value = newContent;
-  nextTick(() => {
-    checkExpandNeeded();
-  });
-});
+watch([presentation, isExpanded, () => props.maxHeight], measureContent, { flush: 'post' });
+onMounted(measureContent);
 
-// 组件挂载
-onMounted(() => {
-  currentDisplayContent.value = props.content;
-  nextTick(() => {
-    checkExpandNeeded();
-  });
-});
-
-// 组件卸载
+// 虚拟列表卸载卡片时取消分帧，并丢弃尚未返回的全文。
 onBeforeUnmount(() => {
-  if (progressiveFrame !== null) {
-    cancelAnimationFrame(progressiveFrame);
-    progressiveFrame = null;
-  }
-  if (contentArea.value) {
-    contentArea.value.removeEventListener('scroll', handleScroll);
-  }
+  loadVersion++;
+  cancelProgressiveRender();
 });
 </script>
 

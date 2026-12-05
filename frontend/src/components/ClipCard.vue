@@ -40,13 +40,12 @@
             <!-- 文本类型 - 使用智能内容显示 -->
             <template v-else-if="record.type === 'Text'">
                 <SmartContentDisplay 
-                    :content="currentTextContent" 
+                    :content="record.content"
                     :show-type-indicator="false"
                     :max-height="300"
                     :is-truncated="record.content_truncated || false"
                     :on-load-full-content="loadFullContentForDisplay"
-                    @copy="handleSmartCopy"
-                    @update:content="handleContentUpdate"
+                    @copy="handleCopyOnly"
                 />
             </template>
 
@@ -123,7 +122,7 @@
                     :content="record.content" 
                     :show-type-indicator="false"
                     :max-height="300"
-                    @copy="handleSmartCopy"
+                    @copy="handleCopyOnly"
                 />
             </template>
 
@@ -214,13 +213,6 @@ const showConfirm = ref(false);
 const cancelDeleteButton = ref<HTMLButtonElement | null>(null);
 const deleting = ref(false);
 const showAutoPasteWarning = ref(false);
-
-// 大文本处理状态
-const hasLoadedFullContent = ref(false);
-const fullTextContent = ref('');
-const currentTextContent = computed(() => {
-    return hasLoadedFullContent.value ? fullTextContent.value : props.record.content;
-});
 
 // 图片懒加载相关状态
 const imageProtocolUrl = ref<string>('');
@@ -360,12 +352,8 @@ const handleCopyOnly = async () => {
     // 错误处理由全局错误处理器自动处理
 };
 
-// 为 SmartContentDisplay 提供的全量加载函数
+// 展开时按记录 ID 读取全文，由展示组件管理全文的生命周期。
 const loadFullContentForDisplay = async (): Promise<string> => {
-    if (hasLoadedFullContent.value) {
-        return fullTextContent.value;
-    }
-    
     const response = await apiInvoke<{ content: string }>('get_full_text_content', {
         param: { record_id: props.record.id }
     });
@@ -374,23 +362,7 @@ const loadFullContentForDisplay = async (): Promise<string> => {
         throw new Error(response.error || '加载完整内容失败');
     }
 
-    const result = response.data;
-    
-    fullTextContent.value = result.content;
-    hasLoadedFullContent.value = true;
-    
-    return result.content;
-};
-
-// 处理内容更新事件
-const handleContentUpdate = (newContent: string) => {
-    fullTextContent.value = newContent;
-    hasLoadedFullContent.value = true;
-};
-
-// 智能内容复制处理
-const handleSmartCopy = (_content: string) => {
-    // 移除成功提示，让操作更简洁
+    return response.data.content;
 };
 
 // 通过后端资源主键选择附件，同一条记录中的同名文件也能精确复制。

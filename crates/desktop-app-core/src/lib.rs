@@ -41,6 +41,7 @@ pub struct LocalContext {
     pub(crate) cleaning: AtomicBool,
     settings_save_lock: tokio::sync::Mutex<()>,
     pub(crate) capture_lock: tokio::sync::Mutex<()>,
+    record_change_listener: std::sync::OnceLock<Box<dyn Fn(dto::RecordChanges) + Send + Sync>>,
 }
 
 impl LocalContext {
@@ -70,7 +71,8 @@ impl LocalContext {
         let search_engine = Arc::new(InMemorySearchEngine::new(settings.clone(), decoder.clone()));
         Ok(Self { db, repositories, search_engine, settings, decoder, resources_dir,
             settings_save_lock: tokio::sync::Mutex::new(()),
-            cleaning: AtomicBool::new(false), capture_lock: tokio::sync::Mutex::new(()) })
+            cleaning: AtomicBool::new(false), capture_lock: tokio::sync::Mutex::new(()),
+            record_change_listener: std::sync::OnceLock::new() })
     }
 
     /// 为已打开的应用上下文设置资源目录。
@@ -112,6 +114,20 @@ impl LocalContext {
     /// 同一套记录写入与索引更新共用此锁，外部应用扩展完成提交后再释放它。
     pub fn record_write_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.capture_lock
+    }
+
+    /// 由桌面层注册展示通知；核心业务只提供已提交的记录 ID。
+    pub fn set_record_change_listener(&self, listener: impl Fn(dto::RecordChanges) + Send + Sync + 'static) {
+        let _ = self.record_change_listener.set(Box::new(listener));
+    }
+
+    /// 写入和索引处理完成后通知订阅方。空变更无需触发列表请求。
+    pub fn notify_record_changes(&self, changes: dto::RecordChanges) {
+        if !changes.upserted_ids.is_empty() || !changes.removed_ids.is_empty() {
+            if let Some(listener) = self.record_change_listener.get() {
+                listener(changes);
+            }
+        }
     }
 
     /// 获取统一仓储入口，业务服务不需要自己创建数据库连接。

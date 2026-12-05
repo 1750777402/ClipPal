@@ -87,11 +87,6 @@ impl<'a> SettingsService<'a> {
         if let Err(error) = super::capture_listener::clean_records(self.context).await {
             log::error!("应用记录保留设置失败: {}", error);
         }
-        if let Some(app) = self.context.try_app_handle() {
-            use tauri::Emitter;
-            let _ = app.emit("clip_record_change", ());
-        }
-
         Ok(())
     }
 

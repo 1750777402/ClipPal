@@ -1,5 +1,5 @@
 import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
-import type { AppSettings, AutoPastePermission, ClipRecord, UserInfoDto } from '../types/global';
+import type { AppSettings, AutoPastePermission, ClipRecord, RecordCursor, RecordPage, UserInfoDto } from '../types/global';
 
 // 错误类型定义
 export enum ErrorSeverity {
@@ -13,6 +13,7 @@ export enum ErrorSeverity {
 const ERROR_SEVERITY_MAP: Record<string, ErrorSeverity> = {
   // 数据查询相关 - 静默处理
   'get_clip_records': ErrorSeverity.SILENT,
+  'get_changed_clip_records': ErrorSeverity.SILENT,
   ...(import.meta.env.VITE_EDITION !== 'local' ? { get_sync_status: ErrorSeverity.SILENT } : {}),
 
   // 用户操作相关 - 需要提示
@@ -195,8 +196,12 @@ export async function apiInvoke<T>(command: string, args?: InvokeArgs): Promise<
 // 特定的API封装函数
 export const clipApi = {
   // 查询剪贴记录
-  async getClipRecords(params: { page: number; size: number; search?: string }) {
-    return apiInvoke<ClipRecord[]>('get_clip_records', { param: params });
+  async getClipRecords(params: { after: RecordCursor | null; size: number; search: string }) {
+    return apiInvoke<RecordPage>('get_clip_records', { param: params });
+  },
+
+  async getChangedClipRecords(ids: string[], search: string) {
+    return apiInvoke<ClipRecord[]>('get_changed_clip_records', { param: { ids, search } });
   },
 
   // 获取图片文件路径（自定义协议）

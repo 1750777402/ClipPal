@@ -121,7 +121,7 @@ impl SyncContext {
                         match sync_store::initialize_history(&local, limits).await {
                             Ok(()) => {
                                 let session = activate(&local, &mut target,
-                                    transport.clone(), notify.clone(), limits, transfers.clone(), encoder.clone());
+                                    transport.clone(), limits, transfers.clone(), encoder.clone());
                                 (notify)();
                                 break session;
                             }
@@ -227,11 +227,11 @@ impl SyncContext {
 /// 安装同步会话和它的唤醒入口。
 fn activate(
     local: &Arc<LocalContext>, target: &mut Option<Active>,
-    transport: Arc<dyn SyncTransport>, notify: Arc<dyn Fn() + Send + Sync>, limits: SyncLimits, transfers: Transfers,
+    transport: Arc<dyn SyncTransport>, limits: SyncLimits, transfers: Transfers,
     encoder: Arc<dyn TextEncoder>,
 ) -> SyncSession {
     let session = SyncSession::start(transport.clone(), Arc::new(SqliteSyncStore {
-        local: local.clone(), notify, transport, transfers, encoder,
+        local: local.clone(), transport, transfers, encoder,
     }));
     *target = Some(Active { limits, triggers: Some(session.triggers().clone()) });
     session

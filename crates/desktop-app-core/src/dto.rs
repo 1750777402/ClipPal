@@ -1,14 +1,63 @@
 //! 前后端传输模型；不直接暴露数据库实体、加密配置或资源所有权。
 use serde::{Deserialize, Serialize};
+use clip_core::{domain::clip::RecordPosition, errors::{AppError, AppResult}};
 
 #[derive(Debug, Serialize, Deserialize)]
-/// 剪贴记录分页查询参数；页码从 1 开始，搜索词为空时查询全部记录。
+/// 剪贴记录分页查询参数。首次查询不传游标，翻页使用服务端上一次返回的游标。
 pub struct QueryParam {
-    /// 页码，从 1 开始。
-    pub page: i32,
+    /// 上一页的结束位置。
+    pub after: Option<RecordCursor>,
     /// 每页条数，必须大于零。
     pub size: i32,
     /// 可选关键词；不传或空字符串时按普通列表查询。
+    pub search: Option<String>,
+}
+
+/// 降序排列的位置。大整数使用十进制字符串，避免前端传回时丢失精度。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecordCursor {
+    pub pinned: i32,
+    pub sort_order: String,
+    pub id: String,
+}
+
+impl RecordCursor {
+    /// 校验来自 IPC 的位置。记录已删除时，仍可使用原位置继续翻页。
+    pub fn position(&self) -> AppResult<RecordPosition> {
+        let invalid = || AppError::Config("列表游标无效".into());
+        let order = self.sort_order.parse::<i64>().map_err(|_| invalid())?;
+        let id = self.id.parse::<i64>().map_err(|_| invalid())?;
+        if !matches!(self.pinned, 0 | 1) || id < 1 {
+            return Err(invalid());
+        }
+        Ok((self.pinned, order, id))
+    }
+}
+
+impl From<RecordPosition> for RecordCursor {
+    fn from((pinned, order, id): RecordPosition) -> Self {
+        Self { pinned, sort_order: order.to_string(), id: id.to_string() }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordPage<T> {
+    pub records: Vec<T>,
+    /// None 表示当前查询已到最后一页。
+    pub next_cursor: Option<RecordCursor>,
+}
+
+/// 已提交的本机记录变更。只传主键，页面按当前搜索条件取对应卡片。
+#[derive(Clone, Default, Serialize)]
+pub struct RecordChanges {
+    pub upserted_ids: Vec<String>,
+    pub removed_ids: Vec<String>,
+}
+
+/// 查询变更涉及的卡片。已删除或不再匹配搜索的 ID 不会出现在结果中。
+#[derive(Deserialize)]
+pub struct RecordChangesQuery {
+    pub ids: Vec<String>,
     pub search: Option<String>,
 }
 
@@ -25,6 +74,8 @@ pub struct ClipRecordLiteDTO {
     pub created: u64,
     /// 0 为普通记录，1 为当前置顶记录。
     pub pinned_flag: i32,
+    /// 本地排序值，用于将变更卡片合并到当前列表。
+    pub sort_order: String,
     /// 文件/目录的展示信息，文本和图片为空列表。
     pub file_info: Vec<FileInfo>,
     /// 文本预览是否截断；为 true 时需按 ID 获取全文。

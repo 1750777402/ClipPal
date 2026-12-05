@@ -46,6 +46,27 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
 
   const totalHeight = computed(() => offsets.value[offsets.value.length - 1] ?? 0)
 
+  /** 列表局部变更前记录可见卡片与视口的距离，更新后恢复这一距离。 */
+  const captureScrollAnchor = () => {
+    const element = containerRef.value
+    if (!element || element.scrollTop <= 0) return
+    const previousScroll = element.scrollTop
+    const previousOffsets = offsets.value
+    const start = Math.max(0, findIndexAtOffset(previousScroll))
+    const candidates = items.value.slice(start, visibleRange.value.endIndex)
+    return () => {
+      if (containerRef.value !== element) return
+      for (const [index, candidate] of candidates.entries()) {
+        const currentIndex = items.value.findIndex(item => item.id === candidate.id)
+        if (currentIndex < 0) continue
+        const delta = offsets.value[currentIndex] - previousOffsets[start + index]
+        element.scrollTop = previousScroll + delta
+        break
+      }
+      scrollTop.value = element.scrollTop
+    }
+  }
+
   const findIndexAtOffset = (offset: number) => {
     const values = offsets.value
     let low = 0
@@ -129,7 +150,8 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
         if (!id) continue
 
         const marginBottom = Number.parseFloat(getComputedStyle(card).marginBottom) || 0
-        const nextHeight = Math.ceil(entry.contentRect.height + marginBottom)
+        const borderHeight = entry.borderBoxSize?.[0]?.blockSize ?? card.offsetHeight
+        const nextHeight = Math.ceil(borderHeight + marginBottom)
         if (nextHeight > 0 && heightCache.get(id) !== nextHeight) {
           heightCache.set(id, nextHeight)
         }
@@ -138,7 +160,7 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
 
     resizeObserver.observe(element)
     element.querySelectorAll<HTMLElement>('[data-item-id]').forEach((card) => {
-      resizeObserver?.observe(card)
+      resizeObserver?.observe(card, { box: 'border-box' })
     })
   }
 
@@ -192,6 +214,7 @@ export function useDynamicVirtualScroll<T extends { id: string }>(
     visibleItems,
     visibleRange,
     totalHeight,
+    captureScrollAnchor,
     scrollToItem,
     heightCache,
   }

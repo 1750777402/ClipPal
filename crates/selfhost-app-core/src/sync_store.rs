@@ -9,6 +9,7 @@ use desktop_app_core::{
         storage::{begin_record_write, delete_in, load_record_in, save_in, RecordWriteHook},
     },
     cleanup::CleanupService,
+    dto::RecordChanges,
     capture::TextEncoder,
     records::finish_record_removal,
     LocalContext,
@@ -225,7 +226,6 @@ fn now_millis() -> AppResult<i64> {
 /// 管理本机待传动作和补拉游标。
 pub(crate) struct SqliteSyncStore {
     pub(crate) local: Arc<LocalContext>,
-    pub(crate) notify: Arc<dyn Fn() + Send + Sync>,
     pub(crate) transport: Arc<dyn SyncTransport>,
     pub(crate) transfers: Transfers,
     pub(crate) encoder: Arc<dyn TextEncoder>,
@@ -351,10 +351,11 @@ impl SyncStore for SqliteSyncStore {
                 file.keep();
             }
         }
-        let changed = !effects.is_empty();
+        let mut changes = RecordChanges::default();
         for effect in effects {
             match effect {
                 Effect::Add(id, plaintext, replaced) => {
+                    changes.upserted_ids.push(id.to_string());
                     if !plaintext.is_empty() {
                         if let Err(error) = self.local.search_engine().add(&id.to_string(), &plaintext).await {
                             log::error!("同步回放更新搜索索引失败：{error}");
@@ -364,16 +365,20 @@ impl SyncStore for SqliteSyncStore {
                         desktop_app_core::cleanup::delete_managed_resources(&self.local, &old).await;
                     }
                 }
-                Effect::Remove(record) => finish_record_removal(&self.local, &record).await,
+                Effect::Remove(record) => {
+                    changes.removed_ids.push(record.id.to_string());
+                    finish_record_removal(&self.local, &record).await;
+                }
             }
         }
+        let changed = !changes.upserted_ids.is_empty() || !changes.removed_ids.is_empty();
+        self.local.notify_record_changes(changes);
         // 清理服务也会取得同一个锁，先释放当前事务后的索引更新锁。
         drop(lock);
         if changed {
             if let Err(error) = CleanupService::new(&self.local).try_clean().await {
                 log::error!("同步回放清理本地容量失败：{error}");
             }
-            (self.notify)();
         }
         Ok(())
     }

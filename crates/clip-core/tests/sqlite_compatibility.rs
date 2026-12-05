@@ -96,7 +96,7 @@ async fn table_entities_roundtrip_and_bulk_loading_keeps_resource_ownership_and_
         }
     }
     let ids: Vec<_> = all.iter().map(|record| record.id.to_string()).collect();
-    assert_eq!(repo.list_by_ids(&ids, 25, 399).await.unwrap().iter().map(|row| row.id).collect::<Vec<_>>(),
+    assert_eq!(repo.list_by_ids(&ids, 25, Some(all[398].position())).await.unwrap().iter().map(|row| row.id).collect::<Vec<_>>(),
         all[399..424].iter().map(|row| row.id).collect::<Vec<_>>());
     let removed = repo.delete(all[0].id).await.unwrap().unwrap();
     assert_eq!(removed.resources, all[0].resources);

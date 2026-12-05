@@ -61,7 +61,7 @@ async fn start_session(context: &Arc<AppContext>) {
     let weak = Arc::downgrade(context);
     let notify = Arc::new(move || {
         if let Some(app) = weak.upgrade().and_then(|context| context.try_app_handle()) {
-            let _ = app.emit("clip_record_change", ());
+            let _ = app.emit("clip_record_view_change", ());
         }
     });
     let encoder = Arc::new(crate::desktop::security::encrypt_content);

@@ -128,14 +128,14 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
             headers: Default::default(), invoke_key: INVOKE_KEY.into(),
         })
     };
-    let response: Value = invoke("get_clip_records", json!({"param":{"page":1,"size":10}})).unwrap().deserialize().unwrap();
+    let response: Value = invoke("get_clip_records", json!({"param":{"size":10}})).unwrap().deserialize().unwrap();
     assert_eq!(response["success"], true);
     assert_eq!(response["code"], "ok");
-    assert_eq!(response["data"][0]["id"], "1");
-    assert_eq!(response["data"][0]["content"], "迁移后的本地 IPC");
+    assert_eq!(response["data"]["records"][0]["id"], "1");
+    assert_eq!(response["data"]["records"][0]["content"], "迁移后的本地 IPC");
     assert_eq!(response["error"], Value::Null);
     for forbidden in ["sync_flag", "cloud_source", "os_type", "sync_content_key", "sync_skip_reason"] {
-        assert!(response["data"][0].get(forbidden).is_none());
+        assert!(response["data"]["records"][0].get(forbidden).is_none());
     }
     let pin:Value=invoke("set_pinned",json!({"param":{"record_id":"1","pinned_flag":1}})).unwrap().deserialize().unwrap();
     assert_eq!(pin["success"],true);
@@ -151,8 +151,8 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
             .capture(desktop_app_core::capture::CaptureInput::Files(Some(&vec![source.to_string_lossy().into_owned()])))
             .await.unwrap().unwrap()
     });
-    let files:Value=invoke("get_clip_records",json!({"param":{"page":1,"size":10}})).unwrap().deserialize().unwrap();
-    let dto=files["data"].as_array().unwrap().iter().find(|row|row["id"]==file.id.to_string()).unwrap();
+    let files:Value=invoke("get_clip_records",json!({"param":{"size":10}})).unwrap().deserialize().unwrap();
+    let dto=files["data"]["records"].as_array().unwrap().iter().find(|row|row["id"]==file.id.to_string()).unwrap();
     assert_eq!(dto["type"],"File");
     assert_eq!(dto["file_info"][0]["resource_id"],file.resources[0].id.to_string());
     assert_eq!(dto["file_info"][0]["path"],"original.txt");
@@ -160,12 +160,12 @@ fn local_ipc_keeps_record_queries_errors_and_edition_registration() {
         let deleted:Value=invoke("del_record",json!({"param":{"record_id":id}})).unwrap().deserialize().unwrap();
         assert_eq!(deleted["success"],true);
     }
-    let empty:Value=invoke("get_clip_records",json!({"param":{"page":1,"size":10}})).unwrap().deserialize().unwrap();
-    assert_eq!(empty["data"],json!([]));
+    let empty:Value=invoke("get_clip_records",json!({"param":{"size":10}})).unwrap().deserialize().unwrap();
+    assert_eq!(empty["data"]["records"],json!([]));
     assert!(source.exists());
     let missing:Value=invoke("get_full_text_content",json!({"param":{"record_id":"1"}})).unwrap().deserialize().unwrap();
     assert_eq!(missing["success"],false);
-    let invalid: Value = invoke("get_clip_records", json!({"param":{"page":0,"size":10}})).unwrap().deserialize().unwrap();
+    let invalid: Value = invoke("get_clip_records", json!({"param":{"size":0}})).unwrap().deserialize().unwrap();
     assert_eq!(invalid["success"], false);
     assert_eq!(invalid["data"], Value::Null);
     assert!(!invalid["error"]["code"].as_str().unwrap().is_empty());

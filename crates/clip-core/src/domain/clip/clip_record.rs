@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use super::ClipRecordResource;
 
+/// 列表降序排列使用的键：置顶、最近采集顺序、本地主键。
+pub type RecordPosition = (i32, i64, i64);
+
 /// 纯本地记录。自增 ID 只用于本机关联，内容标识独立负责去重。
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct ClipRecord {
@@ -26,6 +29,9 @@ pub struct ClipRecord {
 }
 
 impl ClipRecord {
+    /// 读取稳定的分页位置，记录被移走或删除后，旧位置仍可作为查询边界。
+    pub fn position(&self) -> RecordPosition { (self.pinned, self.sort_order, self.id) }
+
     /// 将数据库的 0/1 状态转成业务判断使用的布尔值。
     pub fn is_pinned(&self) -> bool { self.pinned == 1 }
     /// 拼接原始资源名供搜索使用，不使用缓存文件名或磁盘路径。

@@ -50,21 +50,45 @@ impl<'a> ClipRecordService<'a>{
     /// 从同一个应用上下文取得仓储、解密器和搜索索引。
     pub fn new(context:&'a LocalContext)->Self{Self{context,repository:context.repositories().clip_records()}}
     /// 查询一页轻量记录；有关键词时先搜候选 ID，再回查数据库排序分页。
-    pub async fn query_clip_records(&self,param:QueryParam)->AppResult<Vec<ClipRecordLiteDTO>>{
-        self.query_clip_records_with(param, |_, dto| dto).await
-    }
-
-    /// 为可选应用扩展附加展示信息，查询和分页仍由同一条路径执行。
     pub async fn query_clip_records_with<T>(
         &self, param: QueryParam, view: impl Fn(&ClipRecord, ClipRecordLiteDTO) -> T,
-    ) -> AppResult<Vec<T>> {
-        if param.page<1 || param.size<1{return Err(AppError::Config("页码和每页条数必须大于零".into()));}
-        // 页码从 1 开始；使用较宽整数并检查乘法，避免偏移量溢出。
-        let offset=(param.page as i64-1).checked_mul(param.size as i64).ok_or_else(||AppError::Config("分页超出范围".into()))?;
-        let records=if let Some(search)=param.search.as_deref().filter(|search|!search.is_empty()){
+    ) -> AppResult<RecordPage<T>> {
+        let limit = param.size.checked_add(1).filter(|&limit| limit > 1)
+            .ok_or_else(|| AppError::Config("每页条数无效".into()))?;
+        let after = param.after.as_ref().map(RecordCursor::position).transpose()?;
+        // 与记录写入及其索引更新互斥，保证搜索候选与记录来自一致状态。
+        let _guard = self.context.record_write_lock().lock().await;
+        let mut records=if let Some(search)=param.search.as_deref().filter(|search|!search.is_empty()){
             let ids=self.context.search_engine().search(search).await;
-            self.repository.list_by_ids(&ids,param.size,offset).await?
-        }else{self.repository.list(param.size,offset).await?};
+            self.repository.list_by_ids(&ids,limit,after).await?
+        }else{self.repository.list(limit,after).await?};
+        let next_cursor = if records.len() == limit as usize {
+            records.pop();
+            records.last().map(|record| RecordCursor::from(record.position()))
+        } else {
+            None
+        };
+        drop(_guard);
+        Ok(RecordPage { records: self.views(&records, view)?, next_cursor })
+    }
+
+    /// 只读取指定 ID，沿用完整搜索索引匹配，避免用截断预览判断。
+    pub async fn query_changed_records<T>(
+        &self, mut query: RecordChangesQuery, view: impl Fn(&ClipRecord, ClipRecordLiteDTO) -> T,
+    ) -> AppResult<Vec<T>> {
+        let _guard = self.context.record_write_lock().lock().await;
+        if let Some(search) = query.search.as_deref().filter(|search| !search.is_empty()) {
+            let matching: std::collections::HashSet<_> =
+                self.context.search_engine().search(search).await.into_iter().collect();
+            query.ids.retain(|id| matching.contains(id));
+        }
+        let limit = i32::try_from(query.ids.len()).map_err(|_| AppError::Config("记录数量超出范围".into()))?;
+        let records = self.repository.list_by_ids(&query.ids, limit, None).await?;
+        drop(_guard);
+        self.views(&records, view)
+    }
+
+    fn views<T>(&self, records: &[ClipRecord], view: impl Fn(&ClipRecord, ClipRecordLiteDTO) -> T) -> AppResult<Vec<T>> {
         records.iter().map(|record| self.to_dto(record).map(|dto| view(record, dto))).collect()
     }
     /// 转换成原有页面协议：保留 Text/Image/File 名称，隐藏存储层细节。
@@ -91,7 +115,7 @@ impl<'a> ClipRecordService<'a>{
             _=>return Err(AppError::Config("记录类型无效".into())),
         };
         // IPC 的 ID 使用字符串，避免前端 number 无法精确表示较大的 i64。
-        Ok(ClipRecordLiteDTO{id:record.id.to_string(),r#type:kind.into(),content,created:record.last_copied_at.max(0) as u64,pinned_flag:record.pinned,file_info,
+        Ok(ClipRecordLiteDTO{id:record.id.to_string(),r#type:kind.into(),content,created:record.last_copied_at.max(0) as u64,pinned_flag:record.pinned,sort_order:record.sort_order.to_string(),file_info,
             content_truncated:truncated,original_content_length:length,has_image:record.r#type==IMAGE_TYPE})
     }
     /// 只为真实存在的图片返回校验后的路径，前端按需加载图片文件。
@@ -142,6 +166,10 @@ impl<'a> ClipRecordService<'a>{
         };
         if let Some(record) = deleted {
             finish_record_removal(self.context, &record).await;
+            self.context.notify_record_changes(RecordChanges {
+                upserted_ids: vec![],
+                removed_ids: vec![record.id.to_string()],
+            });
         }
         Ok(String::new())
     }

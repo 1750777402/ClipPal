@@ -1,6 +1,5 @@
 //! 系统剪贴板事件适配；本地业务由 desktop-app-core 执行。
 use clipboard_listener::{ClipBoardEventListener, ClipType, ClipboardEvent};
-use tauri::Emitter;
 use crate::{app_context::{app_context, AppContext}, errors::AppResult};
 use desktop_app_core::capture::CaptureInput;
 
@@ -9,7 +8,7 @@ use desktop_app_core::capture::CaptureInput;
 pub struct ClipboardEventTrigger;
 #[async_trait::async_trait]
 impl ClipBoardEventListener<ClipboardEvent> for ClipboardEventTrigger {
-    /// 将支持的事件交给采集服务，随后执行本机容量清理并通知列表刷新。
+    /// 将支持的事件交给采集服务并执行容量清理。提交后的变更由应用核心通知。
     async fn handle_event(&self, event: &ClipboardEvent) {
         let Ok(context) = app_context() else {
             log::error!("AppContext 尚未初始化，跳过剪贴板事件");
@@ -25,9 +24,6 @@ impl ClipBoardEventListener<ClipboardEvent> for ClipboardEventTrigger {
         let result = context.capture_clipboard(input).await;
         if let Err(error) = &result { log::error!("处理剪贴板事件失败: {}", error); }
         if let Err(error) = clean_records(context.as_ref()).await { log::error!("清理剪贴记录失败: {}", error); }
-        // 事件只表示列表可能变化，不向前端广播完整正文或图片字节。
-        if let Some(app) = context.try_app_handle() { let _ = app.emit("clip_record_change", ()); }
-
     }
 }
 

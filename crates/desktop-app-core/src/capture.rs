@@ -97,6 +97,10 @@ impl<'a> CaptureService<'a>{
             // 数据库提交后索引失败只记日志，不能误报为整次采集没有保存。
             if let Err(error)=self.local.search_engine().add(&saved.id.to_string(),&search).await{log::error!("本地索引更新失败: {}",error);}
         }
+        self.local.notify_record_changes(crate::dto::RecordChanges {
+            upserted_ids: vec![saved.id.to_string()],
+            removed_ids: vec![],
+        });
         Ok(Some(saved))
     }
     /// 复用统一路径校验，不能仅凭数据库字符串信任资源位于缓存目录。

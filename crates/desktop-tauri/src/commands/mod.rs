@@ -19,6 +19,7 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
     builder.invoke_handler(tauri::generate_handler![
         capability_commands::get_app_capabilities,
         clip_commands::get_clip_records,
+        clip_commands::get_changed_clip_records,
         clip_commands::get_image_path,
         image_viewer_commands::open_image_viewer,
         image_viewer_commands::get_image_viewer_image,
@@ -66,6 +67,7 @@ macro_rules! register_standard_commands {
     $builder.invoke_handler(tauri::generate_handler![
         capability_commands::get_app_capabilities,
         clip_commands::get_clip_records,
+        clip_commands::get_changed_clip_records,
         clip_commands::get_image_path,
         image_viewer_commands::open_image_viewer,
         image_viewer_commands::get_image_viewer_image,

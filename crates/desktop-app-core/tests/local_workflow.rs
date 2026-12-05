@@ -17,7 +17,72 @@ fn encode(text:&str)->AppResult<String>{ContentCipher::from_base64_key(KEY)?.enc
 /// 用临时路径、测试解密器和资源目录组装单机核心。
 async fn open(dir:&Path)->LocalContext{LocalContext::open_with_resources(&dir.join("test.db"),Some(dir.join("settings.json")),Arc::new(|text:&str|ContentCipher::from_base64_key(KEY)?.decrypt(text)),Some(dir.join("resources"))).await.unwrap()}
 /// 构造统一分页参数，按需附带搜索词。
-fn query(search:Option<&str>)->QueryParam{QueryParam{page:1,size:100,search:search.map(str::to_owned)}}
+fn query(search:Option<&str>)->QueryParam{QueryParam{after:None,size:100,search:search.map(str::to_owned)}}
+
+/// 验证页边界被删除且顶部增加记录时，普通列表和搜索都能继续读取。
+#[tokio::test]
+async fn cursor_survives_inserts_and_removal_of_the_boundary() {
+    let dir = TempDir::new();
+    let local = open(&dir.0).await;
+    let capture = CaptureService::new(&local, &encode);
+    let service = ClipRecordService::new(&local);
+    let mut saved = Vec::new();
+    for content in ["keyword 1", "keyword 2", "keyword 3"] {
+        saved.push(capture.capture(CaptureInput::Text(content)).await.unwrap().unwrap());
+    }
+    service.set_pinned(&saved[0].id.to_string(), 1).await.unwrap();
+    let first = service.query_clip_records_with(
+        QueryParam { after: None, size: 2, search: None }, |_, dto| dto,
+    ).await.unwrap();
+    assert_eq!(first.records[0].id, saved[0].id.to_string());
+    assert_eq!(first.records[1].id, saved[2].id.to_string());
+    capture.capture(CaptureInput::Text("keyword 4")).await.unwrap();
+    service.delete_record(saved[2].id.to_string()).await.unwrap();
+    for search in [None, Some("keyword".into())] {
+        let tail = service.query_clip_records_with(
+            QueryParam { after: first.next_cursor.clone(), size: 2, search }, |_, dto| dto,
+        ).await.unwrap();
+        assert_eq!(tail.records.len(), 1);
+        assert_eq!(tail.records[0].id, saved[1].id.to_string());
+        assert!(tail.next_cursor.is_none());
+    }
+}
+
+/// 采集、主动删除和容量清理都只通知已提交的变更 ID。
+#[tokio::test]
+async fn local_writes_publish_changes_and_lookup_respects_search() {
+    let dir = TempDir::new();
+    let local = open(&dir.0).await;
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    local.set_record_change_listener(move |change| { sender.send(change).unwrap(); });
+    let capture = CaptureService::new(&local, &encode);
+    let service = ClipRecordService::new(&local);
+    let content = format!("{}marker", "普通内容 ".repeat(1500));
+    let first = capture.capture(CaptureInput::Text(&content)).await.unwrap().unwrap();
+    let last = capture.capture(CaptureInput::Text("new")).await.unwrap().unwrap();
+    for record in [&first, &last] {
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.upserted_ids, [record.id.to_string()]);
+        assert!(event.removed_ids.is_empty());
+    }
+    let matches = service.query_changed_records(
+        desktop_app_core::dto::RecordChangesQuery {
+            ids: vec![last.id.to_string(), first.id.to_string()],
+            search: Some("marker".into()),
+        }, |_, dto| dto,
+    ).await.unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, first.id.to_string());
+    assert!(!matches[0].content.contains("marker"));
+
+    local.update_settings(|settings| settings.max_records = 1).unwrap();
+    CleanupService::new(&local).try_clean().await.unwrap();
+    assert_eq!(events.try_recv().unwrap().removed_ids, [first.id.to_string()]);
+    service.delete_record(last.id.to_string()).await.unwrap();
+    assert_eq!(events.try_recv().unwrap().removed_ids, [last.id.to_string()]);
+    service.delete_record(last.id.to_string()).await.unwrap();
+    assert!(events.try_recv().is_err());
+}
 
 /// 验证原文加密、预览全文、去重排序、搜索、删除和重新采集。
 #[tokio::test]
@@ -30,11 +95,11 @@ async fn text_roundtrip_preserves_whitespace_deduplicates_reorders_searches_and_
     assert_eq!(ContentCipher::from_base64_key(KEY).unwrap().decrypt(first.content.as_deref().unwrap()).unwrap(),content);
     capture.capture(CaptureInput::Text("second")).await.unwrap();
     let repeat=capture.capture(CaptureInput::Text(&content)).await.unwrap().unwrap();assert_eq!(first.id,repeat.id);
-    let records=ClipRecordService::new(&local);let found=records.query_clip_records(query(Some("总结"))).await.unwrap();
+    let records=ClipRecordService::new(&local);let found=records.query_clip_records_with(query(Some("总结")), |_, dto| dto).await.unwrap().records;
     assert_eq!(found.len(),1);assert!(found[0].content_truncated);assert_eq!(found[0].id,first.id.to_string());
     assert!(content.starts_with(&found[0].content));assert_eq!(records.get_full_text_content(first.id.to_string()).await.unwrap().content,content);
-    local.initialize_search_index().await;assert_eq!(records.query_clip_records(query(Some("总结"))).await.unwrap().len(),1);
-    assert_eq!(records.query_clip_records(query(None)).await.unwrap()[0].id,first.id.to_string());
+    local.initialize_search_index().await;assert_eq!(records.query_clip_records_with(query(Some("总结")), |_, dto| dto).await.unwrap().records.len(),1);
+    assert_eq!(records.query_clip_records_with(query(None), |_, dto| dto).await.unwrap().records[0].id,first.id.to_string());
     let whitespace=capture.capture(CaptureInput::Text("  \n")).await.unwrap().unwrap();assert_ne!(whitespace.content_key,first.content_key);
     records.delete_record(first.id.to_string()).await.unwrap();assert!(local.repositories().clip_records().find_by_id(first.id).await.unwrap().is_none());assert!(local.search_engine().search("总结").await.is_empty());
     let recreated=capture.capture(CaptureInput::Text(&content)).await.unwrap().unwrap();assert!(recreated.id>whitespace.id);
@@ -54,7 +119,7 @@ async fn image_file_directory_and_duplicate_name_resources_close_the_local_lifec
     let renamed=dir.0.join("renamed.txt");std::fs::rename(&original,&renamed).unwrap();
     let paths=vec![renamed.to_string_lossy().into_owned()];let again=capture.capture(CaptureInput::Files(Some(&paths))).await.unwrap().unwrap();
     assert_eq!(again.id,saved.id);assert_eq!(again.resources[0].display_name,"renamed.txt");assert!(!cache.exists());
-    assert_eq!(records.query_clip_records(query(Some("renamed"))).await.unwrap()[0].file_info[0].resource_id,again.resources[0].id.to_string());
+    assert_eq!(records.query_clip_records_with(query(Some("renamed")), |_, dto| dto).await.unwrap().records[0].file_info[0].resource_id,again.resources[0].id.to_string());
     records.delete_record(again.id.to_string()).await.unwrap();assert!(renamed.exists());
     for name in ["a","b"]{std::fs::create_dir(dir.0.join(name)).unwrap();std::fs::write(dir.0.join(name).join("same.txt"),name).unwrap();}
     let paths=vec![dir.0.join("a/same.txt").to_string_lossy().into_owned(),dir.0.join("b/same.txt").to_string_lossy().into_owned()];
@@ -82,7 +147,7 @@ async fn retention_pin_concurrent_capture_and_reopen_remain_consistent(){
 #[tokio::test]
 async fn invalid_commands_failed_encryption_and_resource_path_escape_do_not_change_data(){
     let dir=TempDir::new();let local=open(&dir.0).await;let records=ClipRecordService::new(&local);
-    assert!(records.query_clip_records(QueryParam{page:0,size:10,search:None}).await.is_err());
+    assert!(records.query_clip_records_with(QueryParam{after:None,size:0,search:None}, |_, dto| dto).await.is_err());
     assert!(records.set_pinned("invalid",1).await.is_err());assert!(records.set_pinned("1",2).await.is_err());
     let fail=|_:&str|->AppResult<String>{Err(AppError::Crypto("test failure".into()))};
     assert!(CaptureService::new(&local,&fail).capture(CaptureInput::Text("中文内容")).await.is_err());assert_eq!(local.repositories().clip_records().count().await.unwrap(),0);
