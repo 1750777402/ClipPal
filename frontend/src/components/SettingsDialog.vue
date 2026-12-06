@@ -92,27 +92,30 @@
               </label>
             </div>
             
-            <div v-if="autoPastePermission && autoPastePermission !== 'not_required'" class="settings-warning">
-              <div class="warning-content">
-                <div class="warning-title">辅助功能权限：{{ autoPastePermission === 'granted' ? '已授权' : '未授权' }}</div>
-                <div class="warning-text" v-if="autoPastePermission === 'required'">
-                  自动粘贴需要在系统设置 → 隐私与安全性 → 辅助功能中启用 ClipPal。授权后返回应用会重新检测；若仍未生效，请退出并重新打开 ClipPal。
-                </div>
-                <div class="permission-actions" v-if="autoPastePermission === 'required'">
-                  <button class="update-button" :disabled="isRequestingPermission" @click="requestAutoPastePermission">请求授权</button>
-                  <button class="update-button" :disabled="isRequestingPermission" @click="openAccessibilitySettings">打开系统设置</button>
-                </div>
+            <div v-if="autoPastePermission && autoPastePermission !== 'not_required'"
+              class="permission-panel" :class="{ 'is-granted': autoPastePermission === 'granted' }">
+              <div class="permission-heading" aria-live="polite">
+                <span>辅助功能权限</span>
+                <span class="permission-status">{{ autoPastePermission === 'granted' ? '已授权' : '未授权' }}</span>
               </div>
+              <template v-if="autoPastePermission === 'required'">
+                <p class="auto-paste-help">
+                  在<strong>系统设置 → 隐私与安全性 → 辅助功能</strong>中启用 ClipPal。返回后会自动检测，若仍未生效，请退出并重新打开 ClipPal。
+                </p>
+                <div class="permission-actions">
+                  <button class="update-button request-permission-button" type="button" :disabled="isRequestingPermission"
+                    @click="requestAutoPastePermission">请求授权</button>
+                  <button class="update-button" type="button" :disabled="isRequestingPermission"
+                    @click="openAccessibilitySettings">打开系统设置</button>
+                </div>
+              </template>
             </div>
 
-            <div v-if="settings.auto_paste === 1" class="settings-warning">
-              <div class="warning-icon">⚠️</div>
-              <div class="warning-content">
-                <div class="warning-title">使用注意</div>
-                <div class="warning-text">
-                  某些应用可能自定义了粘贴快捷键（macOS 为 ⌘V，Windows 为 Ctrl+V），可根据实际使用情况选择是否开启自动粘贴。
-                </div>
-              </div>
+            <div v-if="settings.auto_paste === 1" class="auto-paste-note">
+              <i class="iconfont icon-tishi" aria-hidden="true"></i>
+              <p class="auto-paste-help">
+                自动粘贴使用系统快捷键（macOS 为 ⌘V，Windows 为 Ctrl+V）。如果目标应用改用了其他快捷键，可以关闭自动粘贴。
+              </p>
             </div>
           </div>
         </div>
@@ -970,63 +973,95 @@ input:checked+.slider:before {
   background: var(--primary-hover, #256d6d);
 }
 
-/* 警告框样式 */
-.settings-warning {
+/* 权限状态和授权操作放在同一个面板里，已授权时只展示一行状态。 */
+.permission-panel {
+  margin-top: var(--spacing-md);
+  padding: var(--spacing-md) var(--spacing-lg);
+  background: var(--permission-bg, #eef4f4);
+  border: 1px solid var(--permission-border, #d6e4e4);
+  border-radius: var(--radius-lg);
+}
+
+.permission-panel.is-granted {
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.permission-heading {
   display: flex;
-  gap: calc(10px + (var(--settings-font-scale) - 1) * 2px);
-  margin-top: calc(8px + (var(--settings-font-scale) - 1) * 2px);
-  padding: calc(10px + (var(--settings-font-scale) - 1) * 2px) calc(12px + (var(--settings-font-scale) - 1) * 3px);
-  background: var(--warning-bg, #fffaf0);
-  border: 1px solid var(--warning-border, #f6e05e);
-  border-radius: calc(8px + (var(--settings-font-scale) - 1) * 2px);
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
-  overflow: hidden;
-  animation: warning-in 0.3s ease;
-}
-
-@keyframes warning-in {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.warning-icon {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  color: var(--permission-heading, #24393c);
   font-size: calc(var(--text-sm) * var(--settings-font-scale));
-  line-height: 1;
-  margin-top: calc(1px + (var(--settings-font-scale) - 1) * 0.5px);
-  flex-shrink: 0;
-}
-
-.warning-content {
-  flex: 1;
-  min-width: 0;
-}
-
-.warning-title {
-  font-size: calc(var(--text-base) * var(--settings-font-scale) * 0.9);
   font-weight: 600;
-  color: var(--warning-title, #b7791f);
-  margin-bottom: calc(3px + (var(--settings-font-scale) - 1) * 1px);
-  letter-spacing: 0.2px;
-  font-feature-settings: 'kern' 1;
 }
 
-.warning-text {
-  font-size: calc(var(--text-sm) * var(--settings-font-scale) * 1);
-  line-height: 1.4;
-  color: var(--warning-text, #975a16);
-  word-wrap: break-word;
-  word-break: break-word;
-  hyphens: auto;
-  font-weight: 400;
-  font-feature-settings: 'kern' 1;
+.permission-status {
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--permission-pending-text, #784912);
+  background: var(--permission-pending-bg, #f1e7d9);
+  font-size: calc(var(--text-xs) * var(--settings-font-scale));
+  line-height: 1.5;
+}
+
+.is-granted .permission-status,
+.permission-panel .request-permission-button {
+  color: var(--permission-accent-text, #235d5e);
+  background: var(--permission-accent-bg, #dcecea);
+}
+
+.auto-paste-help {
+  margin: 0;
+  color: var(--permission-help, #4d5e65);
+  font-size: calc(var(--text-sm) * var(--settings-font-scale));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.permission-panel .auto-paste-help {
+  margin-top: var(--spacing-sm);
+}
+
+.permission-panel .auto-paste-help strong {
+  font-weight: 600;
+  color: var(--permission-heading, #24393c);
+}
+
+.permission-panel .permission-actions {
+  margin-top: var(--spacing-md);
+}
+
+.permission-panel .update-button {
+  padding: var(--spacing-xs) var(--spacing-md);
+  font-size: calc(var(--text-sm) * var(--settings-font-scale));
+  border-color: var(--permission-border, #d6e4e4);
+}
+
+.permission-panel .request-permission-button:hover:not(:disabled) {
+  background: var(--permission-accent-hover, #cee3e1);
+}
+
+.permission-panel .update-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 快捷键说明作为自动粘贴设置的补充说明。 */
+.auto-paste-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-md);
+}
+
+.auto-paste-note .iconfont {
+  flex-shrink: 0;
+  color: var(--permission-note-icon, #657780);
+  font-size: calc(var(--text-sm) * var(--settings-font-scale));
+  line-height: 1.55;
 }
 
 /* 设置弹窗特定的响应式优化 */
@@ -1133,10 +1168,6 @@ input:checked+.slider:before {
   .shortcut-input {
     border-width: 0.5px;
   }
-  
-  .settings-warning {
-    border-width: 0.5px;
-  }
 }
 
 /* 暗色模式支持 */
@@ -1155,10 +1186,16 @@ input:checked+.slider:before {
     --error-color: #f87171;
     --error-bg: #3a1a1a;
     --disabled-bg: #4a5568;
-    --warning-bg: #2d2416;
-    --warning-border: #d69e2e;
-    --warning-title: #d69e2e;
-    --warning-text: #f6e05e;
+    --permission-bg: #222e30;
+    --permission-border: #3b5051;
+    --permission-help: #bac9cd;
+    --permission-heading: #dce9ea;
+    --permission-pending-bg: #433729;
+    --permission-pending-text: #efd0a1;
+    --permission-accent-bg: #314b4a;
+    --permission-accent-text: #bce4df;
+    --permission-accent-hover: #3b5a58;
+    --permission-note-icon: #a2b4b9;
   }
   
   /* 暗色模式下的响应式优化 */
