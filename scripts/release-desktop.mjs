@@ -1,8 +1,10 @@
 // 发布版打包入口。使用同一套 Cargo Tauri 配置，自动生成更新清单。
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import JSON5 from '../frontend/node_modules/json5/lib/index.js';
 
@@ -15,6 +17,60 @@ function cargo(args, options = {}) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('Cargo 命令执行失败，请查看上方输出。');
   return result.stdout;
+}
+
+// readline 保留终端编辑能力，丢弃回显输出，密码只在当前进程中读取。
+async function promptSigningPassword() {
+  const prompt = createInterface({
+    input: process.stdin,
+    output: new Writable({ write(_chunk, _encoding, done) { done(); } }),
+    terminal: true,
+    historySize: 0,
+  });
+  process.stderr.write('请输入生成更新密钥时设置的密码：');
+  try {
+    return await new Promise((resolve, reject) => {
+      prompt.once('close', () => reject(new Error('已取消签名。')));
+      prompt.once('SIGINT', () => prompt.close());
+      prompt.question('', resolve);
+    });
+  } finally {
+    prompt.close();
+    process.stderr.write('\n');
+  }
+}
+
+// 用 Tauri 给临时文件试签，确保密码通过校验后才开始编译。
+async function validatedSigningPassword(keyPath) {
+  const directory = mkdtempSync(join(tmpdir(), 'clippal-sign-'));
+  const probe = join(directory, 'probe.txt');
+  const env = { ...process.env, TAURI_PRIVATE_KEY_PATH: keyPath };
+  delete env.TAURI_PRIVATE_KEY;
+  function canSign(password) {
+    const result = spawnSync('cargo', ['tauri', 'signer', 'sign', probe], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...env, TAURI_PRIVATE_KEY_PASSWORD: password },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.error) throw result.error;
+    if (result.status === 0) return true;
+    if (/wrong password for that key/i.test(result.stderr)) return false;
+    throw new Error('无法试签更新文件，请检查 Cargo Tauri 和 key_path 指向的签名私钥。');
+  }
+
+  try {
+    writeFileSync(probe, 'ClipPal updater signing probe\n');
+    const password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
+    if (canSign(password)) return password;
+    if (process.stdin.isTTY && process.stderr.isTTY) {
+      const enteredPassword = await promptSigningPassword();
+      if (canSign(enteredPassword)) return enteredPassword;
+    }
+    throw new Error('更新签名密码与 key_path 指向的私钥不匹配。请核对私钥和生成时设置的密码后重试。');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 // 只收集本轮打包实际生成的文件，避免误把旧版安装文件或签名加入清单。
@@ -30,7 +86,7 @@ function requireFile(files, description) {
   return files[0];
 }
 
-function release(edition) {
+async function release(edition) {
   if (!['local', 'self-hosted'].includes(edition)) {
     throw new Error('用法：node scripts/release-desktop.mjs local 或 self-hosted');
   }
@@ -48,8 +104,6 @@ function release(edition) {
   if (!existsSync(keyPath) || !existsSync(keyPath + '.pub')) {
     throw new Error('未找到签名密钥及对应的 .pub 公钥，请先生成或复制密钥。');
   }
-  // 密码通过当前终端环境变量传入，无密码密钥可直接打包。
-  const password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
 
   const version = readJson(join(repo, 'src-tauri', 'tauri.conf.json')).version;
   const frontendVersion = readJson(join(repo, 'frontend', 'package.json')).version;
@@ -59,23 +113,35 @@ function release(edition) {
     throw new Error('请先统一桌面应用、Cargo 和前端的版本号，并更新锁文件。');
   }
 
-  // 在当前系统上生成该架构的安装包，各平台拥有独立的更新清单。
-  const os = process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'windows' : undefined;
-  const arch = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
-  if (!os || !arch) throw new Error('请选择 macOS 或 Windows 的 64 位构建环境。');
-  const target = os === 'darwin' ? `${arch}-apple-darwin` : `${arch}-pc-windows-msvc`;
+  // 使用实际 Rust 工具链的原生架构，兼容直接安装 Rust 和 rustup 安装。
+  const rust = spawnSync('rustc', ['-vV'], { cwd: repo, encoding: 'utf8' });
+  if (rust.error) throw rust.error;
+  if (rust.status !== 0) throw new Error('无法读取 Rust 工具链，请检查 rustc。');
+  const host = rust.stdout.match(/^host: (aarch64|x86_64)-(apple-darwin|pc-windows-msvc)$/m);
+  if (!host) throw new Error('请选择 macOS 或 Windows MSVC 的 64 位 Rust 工具链。');
+  const arch = host[1];
+  const os = host[2] === 'apple-darwin' ? 'darwin' : 'windows';
   const platform = `${os}-${arch}`;
+  // Gitee 的发行版地址为 releases/download/标签/附件名，不能嵌套目录。
+  const giteeRelease = baseUrl.hostname === 'gitee.com' && /\/releases\/download\/?$/.test(baseUrl.pathname);
+  const manifestName = giteeRelease ? `latest-${edition}-${platform}.json` : 'latest.json';
+  const manifestUrl = giteeRelease ? `${base}/latest/${manifestName}` : `${base}/${platform}/${manifestName}`;
+  const artifactUrl = giteeRelease ? `${base}/v${version}-Release` : `${base}/${platform}/${version}`;
+  // 同一发行版可能包含多个版本类型和架构，附件名必须唯一。
+  const artifactName = path => giteeRelease ? `${edition}-${platform}-${basename(path)}` : basename(path);
   const output = join(metadata.target_directory, 'release-packages', edition, platform, version);
-  const bundle = join(metadata.target_directory, target, 'release', 'bundle');
+  const bundle = join(metadata.target_directory, 'release', 'bundle');
   const releaseConfig = {
     bundle: { createUpdaterArtifacts: true },
     plugins: { updater: {
       pubkey: readFileSync(keyPath + '.pub', 'utf8').trim(),
-      endpoints: [`${base}/${platform}/latest.json`],
+      endpoints: [manifestUrl],
     } },
   };
+  const password = await validatedSigningPassword(keyPath);
   console.log(`正在构建 ClipPal ${version} / ${edition} / ${platform}`);
-  const args = ['tauri', 'build', '--target', target];
+  // 原生打包无需显式 --target，避免 Tauri 依赖 rustup 的目标安装检查。
+  const args = ['tauri', 'build'];
   if (edition === 'self-hosted') args.push('--config', 'src-tauri/tauri.self-hosted.json');
   args.push('--config', JSON.stringify(releaseConfig), '--', '--locked');
   if (edition === 'self-hosted') args.push('--no-default-features');
@@ -109,19 +175,19 @@ function release(edition) {
     const signaturePath = requireFile(freshFiles(dirname(path), started, basename(path) + '.sig'), '对应的签名文件');
     const signature = readFileSync(signaturePath, 'utf8').trim();
     if (!signature) throw new Error('更新包签名为空。');
-    platforms[key] = { url: `${base}/${platform}/${version}/${encodeURIComponent(basename(path))}`, signature };
+    platforms[key] = { url: `${artifactUrl}/${encodeURIComponent(artifactName(path))}`, signature };
     files.add(path);
     files.add(signaturePath);
   }
   mkdirSync(output, { recursive: true });
-  for (const path of files) copyFileSync(path, join(output, basename(path)));
+  for (const path of files) copyFileSync(path, join(output, artifactName(path)));
   const manifest = { version, notes: channel.notes ?? '', platforms };
-  writeFileSync(join(output, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  console.log(`\n打包完成：${output}\n上传安装包及签名至：${base}/${platform}/${version}/\n最后发布 latest.json 至：${base}/${platform}/latest.json`);
+  writeFileSync(join(output, manifestName), JSON.stringify(manifest, null, 2) + '\n');
+  console.log(`\n打包完成：${output}\n上传安装包及签名至：${artifactUrl}/\n最后发布 ${manifestName} 至：${manifestUrl}`);
 }
 
 try {
-  release(process.argv[2]);
+  await release(process.argv[2]);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
