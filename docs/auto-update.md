@@ -7,9 +7,40 @@
 | 打包方式 | 用户如何更新 |
 | --- | --- |
 | `cargo build-local` 或 `cargo build-sync` | 下载新版安装包，手动安装 |
-| 使用下文的发布配置打包 | 启动后自动检查，也可从「设置 → 检查更新」手动检查。发现新版后，点击「立即更新」下载安装 |
+| 使用下文的一键发布脚本打包 | 启动后自动检查，也可从「设置 → 检查更新」手动检查。发现新版后，点击「立即更新」下载安装 |
 
 例如希望用户从 `2.0.0` 在应用内升级到 `2.0.1`，请从 `2.0.0` 开始使用发布配置打包。已经安装个人包的用户，需要先手动安装一次带更新渠道的发布版。
+
+## 一键打包（推荐）
+
+第一次使用时，按第 1 节生成签名密钥，或准备原来的私钥与公钥。打开已有的 `src-tauri/app.config.json5`，在 `release` 中选择自己要打包的版本并填写以下内容。两个版本的发布目录应不同。配置示例见同目录的 `app.config.example.json5`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `base_url` | 该版本实际的 HTTPS 发布目录，例如 `https://你的域名/clippal/local` |
+| `key_path` | 签名私钥路径，默认为用户主目录下的 `clippal-update.key`，同目录需要有对应的 `.pub` 文件。Windows 绝对路径可以使用正斜杠 |
+| `notes` | 本次版本的更新说明，显示在客户端更新弹窗中 |
+
+如果签名私钥设置了密码，按第 3 节对应系统的命令将密码传入当前终端的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 环境变量。配置完成后，在 macOS 或 Windows 上执行相同命令即可打包当前系统和架构。
+
+```sh
+# 单机版
+node scripts/release-desktop.mjs local
+
+# 自建版
+node scripts/release-desktop.mjs self-hosted
+```
+
+脚本自动读取当前应用版本、内置公钥和更新地址，调用 Cargo Tauri 生成安装包及签名，然后生成 `latest.json`。例如 Apple 芯片 Mac 的单机版产物位于 `target/release-packages/local/darwin-aarch64/2.0.0/`。Windows x64 对应 `windows-x86_64`。
+
+每个系统和架构拥有自己的更新清单，可独立发版。假设单机版的 `base_url` 为 `https://updates.example.com/clippal/local`，Apple 芯片 Mac 的上传路径如下。
+
+- 安装包、更新包和签名上传到 `https://updates.example.com/clippal/local/darwin-aarch64/2.0.0/`。
+- 最后将生成的 `latest.json` 上传到 `https://updates.example.com/clippal/local/darwin-aarch64/latest.json`，让已安装的客户端找到新版。
+
+脚本会打印本次实际输出路径及上传地址。Windows 使用同样的方式，分别上传该平台的文件和清单。服务器或发布平台上的上传操作由发布者完成。若此前已使用公共清单地址发布过安装包，仍需维护原地址，或让用户先安装使用此脚本构建的新版。
+
+后续发版时，只需按第 3 节更新版本号和锁文件，填写更新说明，重新执行对应脚本即可。
 
 ## 1. 生成更新签名密钥
 
@@ -40,23 +71,7 @@ cargo tauri signer generate -w "$env:USERPROFILE\clippal-update.key"
 
 准备一个能通过 HTTPS 直接下载文件的位置，例如 Gitee Release、对象存储或自己部署的静态站点。客户端每次都访问同一个 `latest.json` 地址。每次发布时用新版清单替换它，新版安装文件则放在带版本号的目录中。
 
-单机版创建 `src-tauri/tauri.release.local.json`，填入对应的公钥和清单地址。
-
-```json
-{
-  "bundle": {
-    "createUpdaterArtifacts": true
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "替换为 clippal-update.key.pub 的完整内容",
-      "endpoints": ["https://updates.example.com/clippal/local/latest.json"]
-    }
-  }
-}
-```
-
-自建版创建 `src-tauri/tauri.release.self-hosted.json`，使用相同结构，将地址改为自己的自建版地址，例如 `https://updates.example.com/clippal/self-hosted/latest.json`，并填写该渠道的公钥。发布同一版本的 Windows 和 macOS 包时，同一渠道的两个平台共用一个更新清单。
+在 `src-tauri/app.config.json5` 中填写 `release.local` 或 `release["self-hosted"]` 的发布目录和私钥路径。脚本根据当前系统和架构自动设置对应的清单地址，并读取同名 `.pub` 公钥。
 
 如果自建包内置了某个部署的服务地址、部署令牌和内容密钥，请将该部署的更新文件与其他部署分别发布。同一部署发新版时，继续使用对应的 `app.config.json5`，并沿用原来的本地加密密钥。 [自建版配置](local-sync-development.md)
 
@@ -70,7 +85,6 @@ cargo tauri signer generate -w "$env:USERPROFILE\clippal-update.key"
 cargo update --workspace
 npm --prefix frontend install --package-lock-only
 
-export TAURI_SIGNING_PRIVATE_KEY="$HOME/clippal-update.key"
 printf '请输入更新签名私钥密码：'
 read -r -s TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 printf '\n'
@@ -83,23 +97,22 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 cargo update --workspace
 npm.cmd --prefix frontend install --package-lock-only
 
-$env:TAURI_SIGNING_PRIVATE_KEY = "$env:USERPROFILE\clippal-update.key"
 $signingPassword = Read-Host '请输入更新签名私钥密码' -AsSecureString
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [System.Net.NetworkCredential]::new('', $signingPassword).Password
 Remove-Variable signingPassword
 ```
 
-如果两个渠道使用不同私钥，每次打包前在当前终端设置该渠道的私钥路径和密码。然后按要发布的版本运行对应命令。这两条命令在 macOS 和 Windows 上相同。
+如果两个渠道使用不同私钥，在各自配置中填写对应路径，每次打包前在当前终端提供对应密码。无密码私钥可跳过密码输入步骤。macOS 和 Windows 使用相同的打包命令。
 
 ```sh
 # 单机版
-cargo tauri build --config src-tauri/tauri.release.local.json -- --locked
+node scripts/release-desktop.mjs local
 
 # 自建版
-cargo tauri build --config src-tauri/tauri.self-hosted.json --config src-tauri/tauri.release.self-hosted.json -- --no-default-features --locked
+node scripts/release-desktop.mjs self-hosted
 ```
 
-在 macOS 上打包 macOS 版，在 Windows 上打包 Windows 版。默认使用当前 Rust 工具链的目标架构。产物通常在 `target/release/bundle/`。如果指定了 `--target`，在 `target/<目标>/release/bundle/` 查找，以构建输出为准。两个版本的文件名可能相同，构建完一个版本后，把它的安装文件和签名一起移到该版本的发布目录，再构建另一个版本。
+在 macOS 上打包 macOS 版，在 Windows 上打包 Windows 版。脚本依据当前 Node.js 的架构选择 Rust 构建目标，自动将产物归档至 `target/release-packages/<版本类型>/<系统架构>/<版本号>/`，以构建输出为准。
 
 Tauri 更新签名用于应用内验签。公开分发时，可按平台要求另行配置 macOS Developer ID 签名与公证，或 Windows Authenticode 签名。 [Tauri 分发文档](https://v2.tauri.app/distribute/)
 
@@ -112,9 +125,7 @@ Tauri 更新签名用于应用内验签。公开分发时，可按平台要求�
 | macOS | `.dmg`，打开后将 ClipPal 拖到「应用程序」 | `.app.tar.gz`，配套签名为 `.app.tar.gz.sig` |
 | Windows | NSIS 的 `-setup.exe` 或 WiX 的 `.msi` | 对应的 `-setup.exe` 或 `.msi`，配套签名为 `.exe.sig` 或 `.msi.sig` |
 
-下面是单机版 `2.0.1` 的清单示例，包含 Apple 芯片 Mac 和 64 位 Windows。将链接换成实际文件的 HTTPS 直链，签名填入对应 `.sig` 文件中的完整字符串。只添加已发布的架构。Intel Mac 使用 `darwin-x86_64`，Windows ARM64 使用 `windows-aarch64`。
-
-清单只有一个 `version`，其中每个系统的下载文件都要对应这个版本。如果两个系统分开打包，等本次要发布的文件都准备好，再替换线上清单。
+下面是脚本生成的 Apple 芯片 Mac 单机版 `2.0.1` 清单示例。Windows 会生成独立清单，其中包含 NSIS 和 MSI 对应的下载链接及签名。
 
 ```json
 {
@@ -122,18 +133,14 @@ Tauri 更新签名用于应用内验签。公开分发时，可按平台要求�
   "notes": "优化设置页提示和文件卡片显示。",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://updates.example.com/clippal/local/2.0.1/ClipPal.app.tar.gz",
+      "url": "https://updates.example.com/clippal/local/darwin-aarch64/2.0.1/ClipPal.app.tar.gz",
       "signature": "替换为 ClipPal.app.tar.gz.sig 的完整内容"
-    },
-    "windows-x86_64": {
-      "url": "https://updates.example.com/clippal/local/2.0.1/ClipPal_2.0.1_x64-setup.exe",
-      "signature": "替换为对应 EXE 的 .sig 文件完整内容"
     }
   }
 }
 ```
 
-先上传安装文件和更新文件，确认链接打开后能直接下载。最后上传 `latest.json`，替换步骤 2 中固定地址上的清单。仓库根目录的 `latest.json` 仍记录旧版信息。已安装的客户端会从打包时写入的线上地址读取清单。 [Tauri 自动更新文档](https://v2.tauri.app/plugin/updater/)
+先上传安装文件和更新文件，确认链接打开后能直接下载。最后上传脚本生成的 `latest.json`，替换本平台固定地址上的清单。仓库根目录的 `latest.json` 仍记录旧版信息。已安装的客户端会从打包时写入的线上地址读取清单。 [Tauri 自动更新文档](https://v2.tauri.app/plugin/updater/)
 
 ## 5. 用上一版验证更新
 

@@ -64,6 +64,10 @@ cargo install tauri-cli --version 2.9.4 --locked
 - 本地记录、资源表与内容去重。[单机数据库](docs/local-database-v2.md)
 - 同步动作、游标、SSE 和附件传输。[云同步设计](docs/cloud-sync-design.md)
 
+## 项目运行实例图
+ ![主弹窗](assets/1.png)
+ ![设置窗口](assets/2.png)
+
 ## 云同步服务端代码
   https://gitee.com/ygz123/clip-pal-sync
 

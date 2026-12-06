@@ -13,5 +13,23 @@
     domain: "https://clipboard.example.com",
     // 填写自建服务端生成的部署令牌。
     deployment_token: "REPLACE_WITH_A_RANDOM_DEPLOYMENT_TOKEN"
+  },
+
+  // 自动更新发布参数，仅在执行发布脚本时读取。
+  release: {
+    local: {
+      // 单机版安装包和更新清单的 HTTPS 发布目录。
+      base_url: "https://updates.example.com/clippal/local",
+      // 签名私钥路径，旁边需要有对应的 .pub 公钥。
+      key_path: "~/clippal-update.key",
+      // 本次更新说明。
+      notes: ""
+    },
+    "self-hosted": {
+      // 自建版使用独立发布目录，避免安装包混用。
+      base_url: "https://updates.example.com/clippal/self-hosted",
+      key_path: "~/clippal-update.key",
+      notes: ""
+    }
   }
 }

@@ -7,6 +7,8 @@ fn main() {
         .expect("无法读取 app.config.json5，请参考 app.config.example.json5 创建本机配置");
     let mut config: serde_json::Value = json5::from_str(&source)
         .unwrap_or_else(|_| panic!("app.config.json5 格式无效，请检查 JSON5 语法"));
+    // 发布参数仅供打包脚本使用，单机版和自建版均无需将它们嵌入应用。
+    config.as_object_mut().expect("应用配置必须是 JSON5 对象").remove("release");
     if std::env::var_os("CARGO_FEATURE_LOCAL").is_some() {
         // 单机版只需要本地加密配置，不把未启用的服务配置写进可执行文件。
         let local = config.get("app_secret").cloned().expect("缺少本地加密配置");
