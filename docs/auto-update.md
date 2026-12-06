@@ -2,6 +2,8 @@
 
 适用于在 macOS 和 Windows 上发布 ClipPal 单机版或自建版。从客户端仓库根目录执行本文命令。首次构建前，先安装 Rust、Node.js 和 Tauri CLI，并准备 `src-tauri/app.config.json5`。 [桌面端打包环境与配置](../README.md#从零打包桌面端)
 
+ClipPal 官方发行版仅提供单机版安装包。自建版需要在打包时写入自己的同步服务地址和部署配置，由部署者自行构建。部署者也可使用本文步骤为自己的自建版配置自动更新。 [自建版配置与联调](local-sync-development.md)
+
 ## 先确认安装包类型
 
 | 打包方式 | 用户如何更新 |
@@ -42,7 +44,7 @@ node scripts/release-desktop.mjs self-hosted
 
 ### 使用 Gitee 发行版发布
 
-将 `base_url` 填写为仓库的发行版下载入口，例如 `https://gitee.com/ygz123/clip-pal/releases/download`。单机版和自建版可以填写相同的 Gitee 下载入口，脚本会在附件名中加入版本类型和系统架构。
+将 `base_url` 填写为发布仓库的发行版下载入口。下文以 ClipPal 官方仓库的单机版发布为例。部署者发布自己的自建版时，填写自己管理的发布仓库地址。脚本会在附件名中加入版本类型和系统架构。
 
 以 `2.0.0` 单机版 Apple 芯片 Mac 为例，在 Gitee 创建或打开标签为 `v2.0.0-Release` 的发行版。从脚本打印的归档目录上传安装包、更新包及签名，保留生成的文件名。最后将 `latest-local-darwin-aarch64.json` 上传到同一个发行版。
 

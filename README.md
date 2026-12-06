@@ -7,7 +7,11 @@ ClipPal 是基于 Tauri 2、Rust 和 Vue 3 的桌面剪贴板管理器。支持�
 | 单机版 | 在当前电脑使用剪贴板历史，开箱即用 |
 | 自建版 | 在单机功能上增加多端同步，连接自己部署的 ClipPal Sync。文本可直接同步，图片和单个文件需要服务端启用 OSS |
 
-从发布页下载与你的系统和架构匹配的安装包。macOS 自动粘贴需要系统辅助功能权限，可在 ClipPal 的「设置 → 自动粘贴」中请求授权。 [下载发布版](https://gitee.com/ygz123/clip-pal/releases)
+**官方发行版仅提供单机版安装包。** 请下载与你的系统和架构匹配的安装包。 [下载单机版](https://gitee.com/ygz123/clip-pal/releases)
+
+自建版需要在打包时写入你自己的同步服务地址和部署配置，请按下文从源码自行打包。 [自建版配置与联调](docs/local-sync-development.md)
+
+macOS 自动粘贴需要系统辅助功能权限，可在 ClipPal 的「设置 → 自动粘贴」中请求授权。
 
 ## 从零打包桌面端
 
@@ -65,8 +69,8 @@ cargo install tauri-cli --version 2.9.4 --locked
 - 同步动作、游标、SSE 和附件传输。[云同步设计](docs/cloud-sync-design.md)
 
 ## 项目运行实例图
- ![主弹窗](assets/1.png)
- ![设置窗口](assets/2.png)
+
+<img src="assets/1.png" alt="主弹窗" width="240"> <img src="assets/2.png" alt="设置窗口" width="240">
 
 ## 云同步服务端代码
   https://gitee.com/ygz123/clip-pal-sync
